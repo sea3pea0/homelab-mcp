@@ -26,7 +26,8 @@ async def test_tool_list(server):
             "prowlarr_indexers", "homelab_services"} <= tools
     writes = {"ha_call_service", "arr_add", "arr_search", "arr_queue_remove", "overseerr_approve",
               "overseerr_decline", "overseerr_request", "unifi_restart_device", "unifi_power_cycle_port",
-                  "plex_scan_library", "plex_stop_stream"}
+                  "plex_scan_library", "plex_stop_stream",
+                  "arr_mark_failed", "arr_delete_file", "arr_redownload"}
     assert writes <= tools
     for t in listed:
         assert t.annotations.read_only_hint == (t.name not in writes), t.name

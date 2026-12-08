@@ -41,6 +41,7 @@ action is logged (`homelab_recent_actions`).
 | `unifi_clients` | Connected clients by name/IP/MAC |
 | `unifi_health` \* | WAN/ISP, LAN, WLAN, VPN health |
 | `unifi_alarms` \* | Active alarms |
+| `arr_episodes` / `arr_movie_file` | Episode and file ids, quality and release on disk |
 | `protect_overview` | Cameras and connection state |
 | `protect_sensors` | Sensors and floodlights |
 | `protect_snapshot` | Current still from a camera (saved file; the bot sends it as a photo) |
@@ -57,7 +58,10 @@ action is logged (`homelab_recent_actions`).
 | `ha_call_service` | Lights, switches, climate, scenes, scripts, media, vacuums… (locks/alarm/covers always ask) |
 | `arr_lookup` / `arr_profiles` | Find a show/movie/artist to add; list profiles and root folders (read-only) |
 | `arr_add` | Add to Sonarr/Radarr/Lidarr and search |
-| `arr_search` | Search one item or everything missing |
+| `arr_search` | Search one item, one season, specific episodes, or everything missing |
+| `arr_mark_failed` | Blocklist a grabbed release (always asks) |
+| `arr_delete_file` | Delete an imported episode/movie file; recycle bin if set (always asks) |
+| `arr_redownload` | Delete the file, blocklist its release, search again, in one tap (always asks) |
 | `arr_queue_remove` | Remove a stuck download from queue and client, optionally blocklist (always asks) |
 | `overseerr_approve` / `overseerr_decline` / `overseerr_request` | Manage requests |
 | `unifi_restart_device` / `unifi_power_cycle_port` | Restart a device, power-cycle a PoE port (always ask) |

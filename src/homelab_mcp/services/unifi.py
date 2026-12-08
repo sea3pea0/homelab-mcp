@@ -105,6 +105,9 @@ class UnifiNetwork:
                     "category": r.get("category"), "severity": r.get("severity"),
                     "title": r.get("title") or r.get("key") or r.get("event"),
                     "message": r.get("message") or r.get("msg") or r.get("description"),
+                    # Device/client names etc. live in "parameters"; keep just their display values.
+                    "details": {k: (v.get("name") or v.get("target_id") or v.get("id")) if isinstance(v, dict) else v
+                                for k, v in (r.get("parameters") or {}).items()} or None,
                 })
             total = data.get("total_element_count") if isinstance(data, dict) else None
             return {"source": "system-log", "hours": hours, "count": total if total is not None else len(out), "items": out}

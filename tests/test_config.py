@@ -25,3 +25,11 @@ def test_example_config_parses(tmp_path, monkeypatch):
     cfg = load_config(ex)
     # No secrets in this env: every service lands in problems, none crash.
     assert len(cfg.problems) == 11
+
+
+def test_plex_token_url_label_is_stripped(tmp_path, monkeypatch):
+    from homelab_mcp.config import load_config
+    (tmp_path / "s.yaml").write_text("plex:\n  url: http://p:32400/\n  token_env: PLEX_TOKEN\n")
+    monkeypatch.setenv("PLEX_TOKEN", "X-Plex-Token=AbC1dEf2GhIj3KlM4nOp&foo=1")
+    cfg = load_config(tmp_path / "s.yaml")
+    assert cfg.plex.token == "AbC1dEf2GhIj3KlM4nOp" and cfg.plex.url == "http://p:32400"

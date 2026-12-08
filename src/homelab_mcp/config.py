@@ -173,7 +173,11 @@ def load_config(config_path: Path, env_path: Path | None = None) -> Config:
     px = data.get("plex")
     if _enabled(px):
         def _px():
-            cfg.plex = PlexConfig(px["url"].rstrip("/"), _secret(px.get("token_env"), "plex"))
+            tok = _secret(px.get("token_env"), "plex").strip()
+            # A token copied from a Plex Web URL often keeps its label.
+            if tok.lower().startswith("x-plex-token="):
+                tok = tok.split("=", 1)[1]
+            cfg.plex = PlexConfig(px["url"].rstrip("/"), tok.split("&", 1)[0])
         attempt("plex", _px)
 
     for key in ("unifi", "protect"):

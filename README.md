@@ -97,7 +97,8 @@ curl -fsSL https://raw.githubusercontent.com/sea3pea0/homelab-mcp/main/deploy/in
 
 It creates a `homelab` system user, installs into `/opt/homelab-mcp`, puts config in `/etc/homelab-mcp`
 (all chmod 600) and installs the `homelab-bot` systemd unit. Then fill in `services.yaml`, `.env` and
-`bot.env`, sign Codex in with `codex login --device-auth`, and start the service. Re-run the script to
+`bot.env`, put a codex-lb API key in `/opt/homelab-mcp/.codex/lb-api-key` (Codex reaches models through
+codex-lb, so no `codex login`), and start the service. Re-run the script to
 update.
 
 Check the MCP server on its own:

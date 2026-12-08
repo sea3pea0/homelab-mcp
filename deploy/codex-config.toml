@@ -3,6 +3,19 @@
 approval_policy = "never"
 sandbox_mode = "read-only"
 
+# Model access goes through codex-lb (pools ChatGPT accounts), so no `codex login` is needed.
+# Put a codex-lb dashboard API key in /opt/homelab-mcp/.codex/lb-api-key (one line, mode 600).
+model_provider = "codex-lb"
+
+[model_providers.codex-lb]
+name = "openai"
+base_url = "http://192.168.50.6:2455/backend-api/codex"
+wire_api = "responses"
+supports_websockets = true
+
+[model_providers.codex-lb.auth]
+command = "/opt/homelab-mcp/.codex/read-key"
+
 [features]
 shell_tool = false
 unified_exec = false

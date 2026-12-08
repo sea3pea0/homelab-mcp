@@ -1,0 +1,3 @@
+#!/bin/sh
+# Prints the codex-lb API key for Codex's auth command. The key file is readable only by homelab.
+exec tr -d '\r\n' < /opt/homelab-mcp/.codex/lb-api-key

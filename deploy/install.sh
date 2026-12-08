@@ -25,6 +25,8 @@ sudo -u homelab "$BASE/venv/bin/pip" install -q --upgrade "$BASE/app[bot]"
 D="$BASE/app/deploy"
 install -o homelab -g homelab -m 644 "$D/AGENTS.md" "$BASE/agent/AGENTS.md"
 [ -f "$BASE/.codex/config.toml" ] || install -o homelab -g homelab -m 600 "$D/codex-config.toml" "$BASE/.codex/config.toml"
+install -o homelab -g homelab -m 700 "$D/read-key" "$BASE/.codex/read-key"
+[ -f "$BASE/.codex/lb-api-key" ] || install -o homelab -g homelab -m 600 /dev/null "$BASE/.codex/lb-api-key"
 [ -f /etc/homelab-mcp/services.yaml ] || install -o homelab -g homelab -m 600 "$BASE/app/services.example.yaml" /etc/homelab-mcp/services.yaml
 [ -f /etc/homelab-mcp/.env ] || install -o homelab -g homelab -m 600 "$BASE/app/.env.example" /etc/homelab-mcp/.env
 [ -f /etc/homelab-mcp/bot.env ] || install -o homelab -g homelab -m 600 "$D/bot.env.example" /etc/homelab-mcp/bot.env
@@ -36,6 +38,6 @@ cat <<MSG
 Installed. Next:
   1. Edit /etc/homelab-mcp/services.yaml (URLs/ports) and /etc/homelab-mcp/.env (API keys).
   2. Edit /etc/homelab-mcp/bot.env (bot token, your Telegram user ID).
-  3. Sign Codex in to ChatGPT:  sudo -u homelab env CODEX_HOME=$BASE/.codex codex login --device-auth
+  3. Put a codex-lb API key in $BASE/.codex/lb-api-key (nano keeps owner/mode)
   4. systemctl enable --now homelab-bot && journalctl -u homelab-bot -f
 MSG

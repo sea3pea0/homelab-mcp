@@ -7,21 +7,26 @@ homeassistant:
   # Entity domains the tools may read. Leave empty to allow all.
   allowed_domains: []
 
+# The apps publish no host ports on pea-docker; they're reached through SWAG. The LXC's /etc/hosts
+# maps these names to 192.168.50.6 so traffic stays local (deploy/hosts.txt). SWAG lets /api past Authentik.
 arr:
-  sonarr:   { kind: sonarr,   url: http://192.168.50.6:8989, api_key_env: SONARR_API_KEY }
-  sonarr4k: { kind: sonarr,   url: http://192.168.50.6:8990, api_key_env: SONARR4K_API_KEY }
-  radarr:   { kind: radarr,   url: http://192.168.50.6:7878, api_key_env: RADARR_API_KEY }
-  radarr4k: { kind: radarr,   url: http://192.168.50.6:7879, api_key_env: RADARR4K_API_KEY }
-  lidarr:   { kind: lidarr,   url: http://192.168.50.6:8686, api_key_env: LIDARR_API_KEY }
-  prowlarr: { kind: prowlarr, url: http://192.168.50.6:9696, api_key_env: PROWLARR_API_KEY }
+  sonarr:   { kind: sonarr,   url: https://snr.cmart.tech,   api_key_env: SONARR_API_KEY }
+  sonarr4k: { kind: sonarr,   url: https://snr4k.cmart.tech, api_key_env: SONARR4K_API_KEY }
+  radarr:   { kind: radarr,   url: https://rdr.cmart.tech,   api_key_env: RADARR_API_KEY }
+  radarr4k: { kind: radarr,   url: https://rdr4k.cmart.tech, api_key_env: RADARR4K_API_KEY }
+  lidarr:   { kind: lidarr,   url: https://ldr.cmart.tech,   api_key_env: LIDARR_API_KEY }
+  prowlarr: { kind: prowlarr, url: https://plr.cmart.tech,   api_key_env: PROWLARR_API_KEY }
 
+# Off for now: qbt.cmart.tech is entirely behind Authentik, and an /api bypass there would be unsafe
+# (qBittorrent skips its own login for requests from the Docker network, i.e. from SWAG).
 qbittorrent:
-  url: http://192.168.50.6:8080
+  enabled: false
+  url: https://qbt.cmart.tech
   username_env: QBIT_USERNAME
   password_env: QBIT_PASSWORD
 
 overseerr:
-  url: http://192.168.50.6:5055
+  url: https://osr.cmart.tech
   api_key_env: OVERSEERR_API_KEY
 
 # Seconds before any upstream HTTP call gives up.

@@ -28,6 +28,7 @@ install -o homelab -g homelab -m 644 "$D/AGENTS.md" "$BASE/agent/AGENTS.md"
 [ -f /etc/homelab-mcp/services.yaml ] || install -o homelab -g homelab -m 600 "$BASE/app/services.example.yaml" /etc/homelab-mcp/services.yaml
 [ -f /etc/homelab-mcp/.env ] || install -o homelab -g homelab -m 600 "$BASE/app/.env.example" /etc/homelab-mcp/.env
 [ -f /etc/homelab-mcp/bot.env ] || install -o homelab -g homelab -m 600 "$D/bot.env.example" /etc/homelab-mcp/bot.env
+grep -q '^# homelab-mcp:' /etc/hosts || cat "$D/hosts.txt" >> /etc/hosts
 install -m 644 "$D/homelab-bot.service" /etc/systemd/system/homelab-bot.service
 systemctl daemon-reload
 

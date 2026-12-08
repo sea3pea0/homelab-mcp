@@ -1,0 +1,2 @@
+# homelab-mcp: reach pea-docker apps through SWAG on the DMZ, without leaving the LAN.
+192.168.50.6 snr.cmart.tech snr4k.cmart.tech rdr.cmart.tech rdr4k.cmart.tech ldr.cmart.tech plr.cmart.tech osr.cmart.tech

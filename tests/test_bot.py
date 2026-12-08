@@ -94,3 +94,24 @@ async def test_run_agent_timeout(tmp_path):
 async def test_run_agent_missing_binary(tmp_path):
     r = await run_agent(AgentConfig(binary="/nope/codex", workdir=str(tmp_path)), "hi", None)
     assert "not found" in r.error
+
+
+def test_addressed_text_in_groups():
+    from homelab_bot.bot import addressed_text
+
+    class U:
+        def __init__(self, i): self.id = i
+
+    class R:
+        def __init__(self, i): self.from_user = U(i)
+
+    assert addressed_text("@PeaOpsBot what's downloading?", "PeaOpsBot", 7, None) == "what's downloading?"
+    assert addressed_text("hey @peaopsbot lights off", "PeaOpsBot", 7, None) == "hey  lights off"
+    assert addressed_text("and the 4K one?", "PeaOpsBot", 7, R(7)) == "and the 4K one?"
+    assert addressed_text("dinner at 6", "PeaOpsBot", 7, None) is None
+    assert addressed_text("dinner at 6", "PeaOpsBot", 7, R(99)) is None
+
+
+def test_reasoning_effort_flag():
+    cmd = codex_command(AgentConfig(reasoning_effort="low"), None)
+    assert 'model_reasoning_effort="low"' in cmd

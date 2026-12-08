@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ HELP = ("Ask me about the house: lights and sensors, downloads, what's coming up
 
 
 class SessionStore:
-    """chat_id -> agent session id, persisted so a restart keeps the conversation."""
+    """conversation key (chat, topic) -> agent session id, persisted so a restart keeps the conversation."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -41,14 +42,14 @@ class SessionStore:
         except (OSError, json.JSONDecodeError):
             self.data = {}
 
-    def get(self, chat_id: int) -> str | None:
-        return self.data.get(str(chat_id))
+    def get(self, key) -> str | None:
+        return self.data.get(str(key))
 
-    def set(self, chat_id: int, session_id: str | None) -> None:
+    def set(self, key, session_id: str | None) -> None:
         if session_id:
-            self.data[str(chat_id)] = session_id
+            self.data[str(key)] = session_id
         else:
-            self.data.pop(str(chat_id), None)
+            self.data.pop(str(key), None)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data))
         os.chmod(tmp, 0o600)
@@ -83,10 +84,28 @@ def _fmt_result(result) -> str:
     return text if len(text) <= 600 else text[:600] + "…"
 
 
+def conv_key(update: Update) -> str:
+    """One agent conversation per chat, and per topic in forum groups."""
+    msg = update.effective_message
+    topic = msg.message_thread_id if msg is not None and getattr(msg, "is_topic_message", False) else 0
+    return f"{update.effective_chat.id}:{topic or 0}"
+
+
+def addressed_text(text: str, bot_username: str, bot_id: int, reply_to) -> str | None:
+    """In a group, return the text with the @mention removed if the bot was addressed, else None."""
+    mention = f"@{bot_username}"
+    replied = bool(reply_to and reply_to.from_user and reply_to.from_user.id == bot_id)
+    if mention.lower() not in text.lower() and not replied:
+        return None
+    return re.sub(re.escape(mention), "", text, flags=re.IGNORECASE).strip() or None
+
+
 class Bot:
     def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore,
-                 store: ActionStore | None = None, registry: ActionRegistry | None = None):
+                 store: ActionStore | None = None, registry: ActionRegistry | None = None,
+                 allowed_chats: set[int] | None = None):
         self.allowed = allowed
+        self.allowed_chats = allowed_chats or set()
         self.agent = agent
         self.media_dir = media_dir
         self.sessions = state
@@ -147,7 +166,8 @@ class Bot:
 
     async def whoami(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         # Answered for anyone, so setup doesn't need another bot. Reveals nothing else.
-        await update.effective_message.reply_text(f"Your Telegram user ID is {update.effective_user.id}")
+        await update.effective_message.reply_text(
+            f"Your Telegram user ID is {update.effective_user.id}. This chat's ID is {update.effective_chat.id}.")
 
     async def help(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if self.is_allowed(update):
@@ -155,7 +175,7 @@ class Bot:
 
     async def new(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if self.is_allowed(update):
-            self.sessions.set(update.effective_chat.id, None)
+            self.sessions.set(conv_key(update), None)
             await update.effective_message.reply_text("Started a fresh conversation.")
 
     async def _typing(self, chat, stop: asyncio.Event) -> None:
@@ -170,39 +190,67 @@ class Bot:
                 pass
 
     async def message(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self.is_allowed(update):
-            return
         msg = update.effective_message
-        chat_id = update.effective_chat.id
-        lock = self.locks.setdefault(chat_id, asyncio.Lock())
+        chat = update.effective_chat
+        text = msg.text or ""
+        if chat.type in ("group", "supergroup"):
+            if self.allowed_chats and chat.id not in self.allowed_chats:
+                return
+            # In groups, only answer when @mentioned or replied to (works with BotFather privacy mode on).
+            text = addressed_text(text, ctx.bot.username, ctx.bot.id, msg.reply_to_message)
+            if text is None:
+                return
+            if update.effective_user is None or update.effective_user.id not in self.allowed:
+                log.info("ignored group message from non-allowed user")
+                return
+        elif not self.is_allowed(update):
+            return
+        key = conv_key(update)
+        lock = self.locks.setdefault(key, asyncio.Lock())
         if lock.locked():
-            await msg.reply_text("Still working on your last message, one moment.")
+            await send_retry(msg.reply_text, "Still working on your last message, one moment.")
             return
         async with lock:
+            # Instant acknowledgement, later replaced by the answer.
+            try:
+                placeholder = await send_retry(msg.reply_text, "⏳ On it…")
+            except (TimedOut, NetworkError):
+                placeholder = None
             stop = asyncio.Event()
-            typing = asyncio.create_task(self._typing(update.effective_chat, stop))
+            typing = asyncio.create_task(self._typing(chat, stop))
             started = time.time() - 1
             try:
-                session = self.sessions.get(chat_id)
-                result = await run_agent(self.agent, msg.text, session)
+                session = self.sessions.get(key)
+                result = await run_agent(self.agent, text, session)
                 if result.error and session and not result.text:
                     # A stale or expired session shouldn't wedge the chat: retry once fresh.
                     log.info("retrying without session after: %s", result.error)
-                    result = await run_agent(self.agent, msg.text, None)
+                    result = await run_agent(self.agent, text, None)
             finally:
                 stop.set()
                 await typing
             if result.session_id:
-                self.sessions.set(chat_id, result.session_id)
+                self.sessions.set(key, result.session_id)
             if result.error and not result.text:
-                await send_retry(msg.reply_text, f"Something went wrong: {result.error[:500]}")
+                await self._deliver(msg, placeholder, [f"Something went wrong: {result.error[:500]}"])
                 return
-            text, photos = extract_media(result.text, self.media_dir)
+            out, photos = extract_media(result.text, self.media_dir)
             for p in photos:
                 await send_retry(msg.reply_photo, p.read_bytes(), caption=p.stem[:200])
-            for part in chunk(text or ("(sent)" if photos else "(no reply)")):
-                await send_retry(msg.reply_text, part)
+            await self._deliver(msg, placeholder, chunk(out or ("(sent)" if photos else "(no reply)")))
             await self.show_pending(msg, started)
+
+    async def _deliver(self, msg, placeholder, parts: list[str]) -> None:
+        """Put the first part into the placeholder (falling back to a new message), send the rest."""
+        first, rest = parts[0], parts[1:]
+        try:
+            if placeholder is None:
+                raise TimedOut("no placeholder")
+            await send_retry(placeholder.edit_text, first)
+        except Exception:
+            await send_retry(msg.reply_text, first)
+        for part in rest:
+            await send_retry(msg.reply_text, part)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -227,7 +275,9 @@ def main(argv: list[str] | None = None) -> None:
         workdir=os.environ.get("AGENT_WORKDIR", "/opt/homelab-mcp/agent"),
         timeout=float(os.environ.get("AGENT_TIMEOUT", "240")),
         model=os.environ.get("AGENT_MODEL") or None,
+        reasoning_effort=os.environ.get("AGENT_REASONING_EFFORT") or None,
     )
+    allowed_chats = {int(x) for x in os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x}
     state_dir = Path(os.environ.get("BOT_STATE_DIR", "/var/lib/homelab-mcp"))
     state_dir.mkdir(parents=True, exist_ok=True)
     # The bot executes approved actions itself, with the same service config the MCP server uses.
@@ -240,7 +290,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         log.warning("no %s: approval buttons disabled", mcp_cfg)
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
-              SessionStore(state_dir / "sessions.json"), store, registry)
+              SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats)
 
     app = (Application.builder().token(token).concurrent_updates(True)
            .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(30)

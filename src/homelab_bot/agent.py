@@ -31,6 +31,7 @@ class AgentConfig:
     workdir: str = "/opt/homelab-mcp/agent"
     timeout: float = 240.0
     model: str | None = None
+    reasoning_effort: str | None = None    # minimal | low | medium | high
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
@@ -41,6 +42,8 @@ def codex_command(cfg: AgentConfig, session_id: str | None) -> list[str]:
         cmd += ["--disable", feat]
     if cfg.model:
         cmd += ["--model", cfg.model]
+    if cfg.reasoning_effort:
+        cmd += ["-c", f'model_reasoning_effort="{cfg.reasoning_effort}"']
     if session_id:
         cmd += ["resume", session_id, "-"]
     else:

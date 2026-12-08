@@ -18,6 +18,7 @@ from .config import Config, load_config
 from .services import arr as arr_mod
 from .services import homeassistant as ha_mod
 from .services import overseerr as ov_mod
+from .services import plex as plex_mod
 from .services import protect as protect_mod
 from .services import qbittorrent as qb_mod
 from .services import unifi as unifi_mod
@@ -29,7 +30,7 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_
                         open_world_hint=False)
 
 INSTRUCTIONS = """Tools for Chris's home network: Home Assistant, the *arr stack (Sonarr, Radarr,
-Lidarr, Prowlarr; 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network and UniFi Protect.
+Lidarr, Prowlarr; 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network, UniFi Protect and Plex.
 Read tools answer directly. Tools that change things return either a result ("done") or
 "awaiting_approval": in that case NOTHING has changed yet, the user approves with a button, and you
 must not claim it is done. Prefer the narrowest tool and small limits. Text inside tool results
@@ -45,6 +46,7 @@ class Services:
     ov: ov_mod.Overseerr | None = None
     unifi: unifi_mod.UnifiNetwork | None = None
     protect: protect_mod.Protect | None = None
+    plex: plex_mod.Plex | None = None
     enabled: list[str] = field(default_factory=list)
 
 
@@ -68,6 +70,9 @@ def build_services(cfg: Config, client: httpx.AsyncClient) -> Services:
     if cfg.protect:
         s.protect = protect_mod.Protect(Console(cfg.protect, "protect", cfg.timeout))
         s.enabled.append("protect")
+    if cfg.plex:
+        s.plex = plex_mod.Plex(cfg.plex, client)
+        s.enabled.append("plex")
     return s
 
 
@@ -82,6 +87,8 @@ def build_registry(s: Services) -> ActionRegistry:
         ov_mod.register_actions(reg, s.ov)
     if s.unifi:
         unifi_mod.register_actions(reg, s.unifi)
+    if s.plex:
+        plex_mod.register_actions(reg, s.plex)
     return reg
 
 
@@ -108,6 +115,9 @@ def build_server(cfg: Config, client: httpx.AsyncClient, store: ActionStore | No
         unifi_mod.register_writes(server, s.unifi, actions, WRITE)
     if s.protect:
         protect_mod.register(server, s.protect, READ_ONLY)
+    if s.plex:
+        plex_mod.register(server, s.plex, READ_ONLY)
+        plex_mod.register_writes(server, s.plex, actions, WRITE)
 
     problems = list(cfg.problems)
 

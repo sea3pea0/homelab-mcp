@@ -77,6 +77,12 @@ class OverseerrConfig:
 
 
 @dataclass
+class PlexConfig:
+    url: str
+    token: str = field(repr=False)
+
+
+@dataclass
 class UnifiConsole:
     """A UniFi OS console (UDM for Network, UNVR for Protect)."""
     url: str
@@ -98,6 +104,7 @@ class Config:
     overseerr: OverseerrConfig | None = None
     unifi: UnifiConsole | None = None
     protect: UnifiConsole | None = None
+    plex: PlexConfig | None = None
     actions_db: str = "/var/lib/homelab-mcp/actions.db"
     policy: ActionPolicy = field(default_factory=ActionPolicy)
     problems: list[str] = field(default_factory=list)
@@ -162,6 +169,12 @@ def load_config(config_path: Path, env_path: Path | None = None) -> Config:
             cfg.overseerr = OverseerrConfig(ov["url"].rstrip("/"),
                                             _secret(ov.get("api_key_env"), "overseerr"))
         attempt("overseerr", _ov)
+
+    px = data.get("plex")
+    if _enabled(px):
+        def _px():
+            cfg.plex = PlexConfig(px["url"].rstrip("/"), _secret(px.get("token_env"), "plex"))
+        attempt("plex", _px)
 
     for key in ("unifi", "protect"):
         sec = data.get(key)

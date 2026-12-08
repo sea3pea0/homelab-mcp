@@ -24,4 +24,4 @@ def test_example_config_parses(tmp_path, monkeypatch):
     ex = Path(__file__).parent.parent / "services.example.yaml"
     cfg = load_config(ex)
     # No secrets in this env: every service lands in problems, none crash.
-    assert len(cfg.problems) == 10
+    assert len(cfg.problems) == 11

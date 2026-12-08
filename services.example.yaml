@@ -50,6 +50,10 @@ protect:
   # Snapshots are written here so the Telegram bot can send them as photos.
   snapshot_dir: /var/lib/homelab-mcp/snapshots
 
+plex:
+  url: http://192.168.50.6:32400      # check: Plex may use host networking or only SWAG
+  token_env: PLEX_TOKEN
+
 # Write actions. Every change is proposed by the agent and, unless listed under `auto`, only runs after
 # you tap Approve in Telegram. Locks, alarm, covers, valves, sirens, queue removals and UniFi restarts
 # always need the tap, whatever `auto` says.

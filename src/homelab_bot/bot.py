@@ -103,9 +103,11 @@ def addressed_text(text: str, bot_username: str, bot_id: int, reply_to) -> str |
 class Bot:
     def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore,
                  store: ActionStore | None = None, registry: ActionRegistry | None = None,
-                 allowed_chats: set[int] | None = None):
+                 allowed_chats: set[int] | None = None, free_topics: set[str] | None = None):
         self.allowed = allowed
         self.allowed_chats = allowed_chats or set()
+        # "chat:topic" keys where the bot answers without an @mention (its own topic).
+        self.free_topics = free_topics or set()
         self.agent = agent
         self.media_dir = media_dir
         self.sessions = state
@@ -167,7 +169,7 @@ class Bot:
     async def whoami(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         # Answered for anyone, so setup doesn't need another bot. Reveals nothing else.
         await update.effective_message.reply_text(
-            f"Your Telegram user ID is {update.effective_user.id}. This chat's ID is {update.effective_chat.id}.")
+            f"Your Telegram user ID is {update.effective_user.id}. This chat/topic key is {conv_key(update)}.")
 
     async def help(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if self.is_allowed(update):
@@ -196,9 +198,13 @@ class Bot:
         if chat.type in ("group", "supergroup"):
             if self.allowed_chats and chat.id not in self.allowed_chats:
                 return
-            # In groups, only answer when @mentioned or replied to (works with BotFather privacy mode on).
-            text = addressed_text(text, ctx.bot.username, ctx.bot.id, msg.reply_to_message)
-            if text is None:
+            # In groups, only answer when @mentioned or replied to (works with BotFather privacy mode on),
+            # or anything in the bot's own topic (needs privacy mode off).
+            if conv_key(update) in self.free_topics:
+                text = re.sub(re.escape(f"@{ctx.bot.username}"), "", text, flags=re.IGNORECASE).strip()
+            else:
+                text = addressed_text(text, ctx.bot.username, ctx.bot.id, msg.reply_to_message)
+            if not text:
                 return
             if update.effective_user is None or update.effective_user.id not in self.allowed:
                 log.info("ignored group message from non-allowed user")
@@ -278,6 +284,7 @@ def main(argv: list[str] | None = None) -> None:
         reasoning_effort=os.environ.get("AGENT_REASONING_EFFORT") or None,
     )
     allowed_chats = {int(x) for x in os.environ.get("TELEGRAM_ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x}
+    free_topics = {x for x in os.environ.get("TELEGRAM_FREE_TOPICS", "").replace(" ", "").split(",") if x}
     state_dir = Path(os.environ.get("BOT_STATE_DIR", "/var/lib/homelab-mcp"))
     state_dir.mkdir(parents=True, exist_ok=True)
     # The bot executes approved actions itself, with the same service config the MCP server uses.
@@ -290,7 +297,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         log.warning("no %s: approval buttons disabled", mcp_cfg)
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
-              SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats)
+              SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats, free_topics)
 
     app = (Application.builder().token(token).concurrent_updates(True)
            .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(30)

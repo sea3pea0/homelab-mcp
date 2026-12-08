@@ -1,0 +1,27 @@
+[Unit]
+Description=homelab Telegram bot (Codex + homelab-mcp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=homelab
+Group=homelab
+EnvironmentFile=/etc/homelab-mcp/bot.env
+ExecStart=/opt/homelab-mcp/venv/bin/homelab-bot --env-file /etc/homelab-mcp/bot.env
+WorkingDirectory=/opt/homelab-mcp/agent
+Restart=on-failure
+RestartSec=10
+
+# Hardening: the bot and everything it spawns can only write its own state.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/homelab-mcp /opt/homelab-mcp/.codex /opt/homelab-mcp/agent
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

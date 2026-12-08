@@ -1,0 +1,20 @@
+# $CODEX_HOME/config.toml for the bot user (CODEX_HOME=/opt/homelab-mcp/.codex).
+# The bot also passes these on the command line; keeping them here covers manual `codex` runs too.
+approval_policy = "never"
+sandbox_mode = "read-only"
+
+[features]
+shell_tool = false
+unified_exec = false
+browser_use = false
+browser_use_external = false
+in_app_browser = false
+computer_use = false
+apps = false
+skill_mcp_dependency_install = false
+
+[mcp_servers.homelab]
+command = "/opt/homelab-mcp/venv/bin/homelab-mcp"
+args = ["--config", "/etc/homelab-mcp/services.yaml", "--env-file", "/etc/homelab-mcp/.env"]
+startup_timeout_sec = 20
+tool_timeout_sec = 60

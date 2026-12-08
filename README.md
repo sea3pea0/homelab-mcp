@@ -57,27 +57,37 @@ these). UniFi tools never send anything but GETs, apart from that login.
 - Use **dedicated** credentials where the app allows it (e.g. a HA user just for this, a qBittorrent
   account that isn't your main admin login).
 
-## Install (Debian 12 LXC)
+## Telegram bot
+
+`homelab-bot` long-polls Telegram (no inbound ports), answers only the user IDs in
+`TELEGRAM_ALLOWED_USER_IDS`, and runs `codex exec` for each message, resuming the chat's Codex session
+(`/new` starts over). Codex runs with a read-only sandbox and its shell, browser, computer-use and apps
+features disabled, so the homelab MCP tools are its only way to act. The bot's own token is removed
+from the environment before Codex starts. Camera snapshots come back as `MEDIA:` lines, and the bot
+sends only files that resolve inside `MEDIA_DIR`. `AGENT_KIND=claude` swaps in Claude Code (`claude -p`).
+
+Agent instructions live in [`deploy/AGENTS.md`](deploy/AGENTS.md), copied to the agent's working folder.
+
+## Install (Proxmox LXC)
+
+Create an unprivileged Debian 13 container (2 cores, 2 GB RAM, 8 GB disk, `nesting=1`) on the LAN
+bridge, then inside it as root:
 
 ```bash
-apt install -y python3-venv git
-useradd -r -m -d /opt/homelab-mcp -s /usr/sbin/nologin homelab
-sudo -u homelab git clone https://github.com/sea3pea0/homelab-mcp /opt/homelab-mcp/app
-sudo -u homelab python3 -m venv /opt/homelab-mcp/venv
-sudo -u homelab /opt/homelab-mcp/venv/bin/pip install /opt/homelab-mcp/app
-
-install -d -o homelab -g homelab -m 700 /etc/homelab-mcp
-install -o homelab -g homelab -m 600 /opt/homelab-mcp/app/services.example.yaml /etc/homelab-mcp/services.yaml
-install -o homelab -g homelab -m 600 /opt/homelab-mcp/app/.env.example /etc/homelab-mcp/.env
-# edit both: check every URL/port, then paste keys into .env
+curl -fsSL https://raw.githubusercontent.com/sea3pea0/homelab-mcp/main/deploy/install.sh | bash
+# private repo: clone it first and run deploy/install.sh instead
 ```
 
-Check it:
+It creates a `homelab` system user, installs into `/opt/homelab-mcp`, puts config in `/etc/homelab-mcp`
+(all chmod 600) and installs the `homelab-bot` systemd unit. Then fill in `services.yaml`, `.env` and
+`bot.env`, sign Codex in with `codex login --device-auth`, and start the service. Re-run the script to
+update.
+
+Check the MCP server on its own:
 
 ```bash
 sudo -u homelab /opt/homelab-mcp/venv/bin/homelab-mcp \
   --config /etc/homelab-mcp/services.yaml --env-file /etc/homelab-mcp/.env < /dev/null
-# prints any skipped services on stderr, then exits when stdin closes
 ```
 
 ## Connect an MCP client

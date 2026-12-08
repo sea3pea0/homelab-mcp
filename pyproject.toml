@@ -10,10 +10,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "respx>=0.22", "pytest-asyncio>=0.24"]
+bot = ["python-telegram-bot>=22,<23"]
+dev = ["pytest>=8", "respx>=0.22", "pytest-asyncio>=0.24", "python-telegram-bot>=22,<23"]
 
 [project.scripts]
 homelab-mcp = "homelab_mcp.server:main"
+homelab-bot = "homelab_bot.bot:main"
 
 [build-system]
 requires = ["setuptools>=68"]

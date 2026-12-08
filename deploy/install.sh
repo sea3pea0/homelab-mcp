@@ -5,7 +5,7 @@ REPO=${REPO:-https://github.com/sea3pea0/homelab-mcp}
 BASE=/opt/homelab-mcp
 
 apt-get update -qq
-apt-get install -y -qq python3-venv git curl ca-certificates nodejs npm
+apt-get install -y -qq python3-venv git curl ca-certificates nodejs npm sudo
 echo "node $(node --version)"
 npm install -g @openai/codex >/dev/null
 echo "codex $(codex --version)"

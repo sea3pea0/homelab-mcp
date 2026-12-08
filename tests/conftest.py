@@ -18,6 +18,7 @@ NVR = "https://nvr.test"
 @pytest.fixture
 def cfg(tmp_path):
     return Config(
+        actions_db=str(tmp_path / "actions.db"),
         unifi=UnifiConsole(UDM, "udm-key", username="ro", password="ro-pass"),
         protect=UnifiConsole(NVR, "nvr-key", username="ro", password="ro-pass", snapshot_dir=str(tmp_path / "snaps")),
         homeassistant=HAConfig(HA, "ha-secret-token"),

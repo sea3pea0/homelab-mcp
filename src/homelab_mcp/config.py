@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .actions import ActionPolicy
+
 import yaml
 
 ARR_KINDS = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1"}
@@ -96,6 +98,8 @@ class Config:
     overseerr: OverseerrConfig | None = None
     unifi: UnifiConsole | None = None
     protect: UnifiConsole | None = None
+    actions_db: str = "/var/lib/homelab-mcp/actions.db"
+    policy: ActionPolicy = field(default_factory=ActionPolicy)
     problems: list[str] = field(default_factory=list)
 
 
@@ -110,6 +114,11 @@ def load_config(config_path: Path, env_path: Path | None = None) -> Config:
         raise ConfigError(f"config file not found: {config_path}")
     data = yaml.safe_load(config_path.read_text()) or {}
     cfg = Config(timeout=float(data.get("timeout", 15)))
+    act = data.get("actions") or {}
+    cfg.actions_db = str(act.get("db", cfg.actions_db))
+    cfg.policy = ActionPolicy(auto=list(act.get("auto") or []), enable=list(act.get("enable") or []),
+                              disable=list(act.get("disable") or []),
+                              expire_minutes=int(act.get("expire_minutes", 15)))
 
     # A broken service is skipped (and reported by the health tool) instead of killing the server.
     def attempt(name: str, fn):

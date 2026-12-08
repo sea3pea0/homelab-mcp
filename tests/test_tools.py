@@ -24,8 +24,11 @@ async def test_tool_list(server):
     tools = {t.name for t in listed}
     assert {"ha_search_entities", "arr_queue", "qbit_overview", "overseerr_requests",
             "prowlarr_indexers", "homelab_services"} <= tools
+    writes = {"ha_call_service", "arr_add", "arr_search", "arr_queue_remove", "overseerr_approve",
+              "overseerr_decline", "overseerr_request", "unifi_restart_device", "unifi_power_cycle_port"}
+    assert writes <= tools
     for t in listed:
-        assert t.annotations and t.annotations.read_only_hint, t.name
+        assert t.annotations.read_only_hint == (t.name not in writes), t.name
 
 
 @respx.mock

@@ -128,3 +128,59 @@ def register(server, ha: HomeAssistant, ro) -> None:
     async def ha_unavailable_entities() -> dict:
         """Entities currently 'unavailable' or 'unknown': quick way to spot dead devices."""
         return await ha.list_unavailable()
+
+
+# ---------------------------------------------------------------- write actions
+# Domains the agent may call services on. Anything else (hassio, shell_command, rest_command,
+# homeassistant.restart, ...) is refused outright.
+WRITE_DOMAINS = {
+    "light", "switch", "fan", "climate", "scene", "script", "media_player", "cover", "lock",
+    "alarm_control_panel", "input_boolean", "input_number", "input_select", "input_button", "button",
+    "vacuum", "humidifier", "water_heater", "valve", "siren", "automation", "number", "select",
+}
+# Physical-security domains: always need a tap, even if listed under actions.auto.
+ALWAYS_CONFIRM_DOMAINS = {"lock", "alarm_control_panel", "cover", "valve", "siren"}
+
+
+async def _ha_call(ha: HomeAssistant, params: dict) -> dict:
+    body = {"entity_id": params["entity_id"], **(params.get("data") or {})}
+    changed = await request_json(
+        ha.client, "POST", f"{ha.cfg.url}/api/services/{params['domain']}/{params['service']}",
+        service="homeassistant", secrets=[ha.cfg.token],
+        headers={"Authorization": f"Bearer {ha.cfg.token}"}, json=body,
+    )
+    return {"changed": [_slim_state(s) for s in (changed or [])][:20]}
+
+
+def register_actions(registry, ha: HomeAssistant) -> None:
+    from ..actions import ActionSpec
+
+    def factory(name: str):
+        parts = name.split(".")
+        if len(parts) != 3 or parts[1] not in WRITE_DOMAINS:
+            return None
+        return ActionSpec(name, lambda p: _ha_call(ha, p), always_confirm=parts[1] in ALWAYS_CONFIRM_DOMAINS)
+
+    registry.add_prefix("ha.", factory)
+
+
+def register_writes(server, ha: HomeAssistant, actions, wr) -> None:
+    @server.tool(annotations=wr)
+    async def ha_call_service(domain: str, service: str, entity_id: str, data: dict | None = None) -> dict:
+        """Change something in Home Assistant, e.g. domain=light service=turn_on entity_id=light.kitchen
+        data={"brightness_pct": 40}; climate/set_temperature with data={"temperature": 76}; scene/turn_on.
+        Locks, alarm, covers (garage), valves and sirens always need the user's tap. Returns either the
+        result or 'awaiting_approval' (nothing changed yet)."""
+        if domain not in WRITE_DOMAINS:
+            raise UpstreamError(f"homeassistant: domain '{domain}' is not allowed for actions")
+        if not service.replace("_", "").isalnum():
+            raise UpstreamError("homeassistant: invalid service name")
+        if entity_id.split(".", 1)[0] != domain:
+            raise UpstreamError(f"homeassistant: entity {entity_id} is not in domain {domain}")
+        ha._check_domain(entity_id)
+        state = await ha.get_state(entity_id)  # also proves the entity exists
+        extra = f" {data}" if data else ""
+        summary = f"Home Assistant: {service.replace('_', ' ')} {state.get('name') or entity_id}{extra} (now: {state.get('state')})"
+        return await actions.propose(f"ha.{domain}.{service}",
+                                     {"domain": domain, "service": service, "entity_id": entity_id, "data": data or {}},
+                                     summary)

@@ -49,3 +49,12 @@ protect:
   password_env: PROTECT_RO_PASSWORD
   # Snapshots are written here so the Telegram bot can send them as photos.
   snapshot_dir: /var/lib/homelab-mcp/snapshots
+
+# Write actions. Every change is proposed by the agent and, unless listed under `auto`, only runs after
+# you tap Approve in Telegram. Locks, alarm, covers, valves, sirens, queue removals and UniFi restarts
+# always need the tap, whatever `auto` says.
+actions:
+  db: /var/lib/homelab-mcp/actions.db
+  expire_minutes: 15
+  auto: []            # e.g. ["ha.light.*", "ha.switch.*", "ha.scene.turn_on", "sonarr*.search", "radarr*.search"]
+  disable: []         # e.g. ["unifi.*"] to refuse UniFi changes outright

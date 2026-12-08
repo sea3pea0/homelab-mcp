@@ -120,3 +120,47 @@ def register(server, net: UnifiNetwork, ro) -> None:
         async def unifi_alarms(limit: int = 25) -> dict:
             """Active (unarchived) UniFi alarms, newest first."""
             return await net.alarms(limit)
+
+
+# ---------------------------------------------------------------- write actions
+def register_actions(registry, net: UnifiNetwork) -> None:
+    from ..actions import ActionSpec
+
+    async def restart(p):
+        sid = await net.site_id()
+        await net.c.api_post(f"{BASE}/sites/{sid}/devices/{p['device_id']}/actions", {"action": "RESTART"})
+        return {"restarting": p["name"]}
+
+    async def power_cycle(p):
+        sid = await net.site_id()
+        await net.c.api_post(f"{BASE}/sites/{sid}/devices/{p['device_id']}/interfaces/ports/{int(p['port'])}/actions",
+                             {"action": "POWER_CYCLE"})
+        return {"power_cycled": f"{p['name']} port {p['port']}"}
+
+    # Restarting network gear can cut everyone off, so these always need a tap.
+    registry.add(ActionSpec("unifi.restart_device", restart, always_confirm=True))
+    registry.add(ActionSpec("unifi.power_cycle_port", power_cycle, always_confirm=True))
+
+
+def register_writes(server, net: UnifiNetwork, actions, wr) -> None:
+    async def _device(device_id: str) -> dict:
+        devices = (await net.devices())["items"]
+        d = next((x for x in devices if device_id in (x["id"], x["name"])), None)
+        if d is None:
+            raise UpstreamError(f"unifi: no device '{device_id}'. Devices: {', '.join(str(x['name']) for x in devices)}")
+        return d
+
+    @server.tool(annotations=wr)
+    async def unifi_restart_device(device: str) -> dict:
+        """Restart a UniFi device (name or id from unifi_devices). Always needs the user's tap."""
+        d = await _device(device)
+        warn = " (this is the gateway: the whole network drops for a few minutes)" if str(d.get("model", "")).upper().startswith(("UDM", "UDR", "UXG", "UCG")) else ""
+        return await actions.propose("unifi.restart_device", {"device_id": d["id"], "name": d["name"]},
+                                     f"UniFi: restart {d['name']} ({d['model']}, {d['ip']}){warn}")
+
+    @server.tool(annotations=wr)
+    async def unifi_power_cycle_port(device: str, port: int) -> dict:
+        """Power-cycle PoE on one switch port (reboots whatever it powers, e.g. a camera or AP). Always needs a tap."""
+        d = await _device(device)
+        return await actions.propose("unifi.power_cycle_port", {"device_id": d["id"], "name": d["name"], "port": port},
+                                     f"UniFi: power-cycle PoE on {d['name']} port {port}")

@@ -7,13 +7,18 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
-from telegram import Update
-from telegram.constants import ChatAction
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+import httpx
 
-from homelab_mcp.config import load_dotenv
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+
+from homelab_mcp.actions import ActionRegistry, ActionStore, execute_approved
+from homelab_mcp.config import load_config, load_dotenv
+from homelab_mcp.server import build_registry, build_services
 
 from .agent import AgentConfig, run_agent
 from .media import chunk, extract_media
@@ -49,13 +54,65 @@ class SessionStore:
         tmp.replace(self.path)
 
 
+def _fmt_result(result) -> str:
+    text = json.dumps(result, default=str) if not isinstance(result, str) else result
+    return text if len(text) <= 600 else text[:600] + "…"
+
+
 class Bot:
-    def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore):
+    def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore,
+                 store: ActionStore | None = None, registry: ActionRegistry | None = None):
         self.allowed = allowed
         self.agent = agent
         self.media_dir = media_dir
         self.sessions = state
+        self.store = store
+        self.registry = registry
         self.locks: dict[int, asyncio.Lock] = {}
+
+    async def show_pending(self, msg, since: float) -> None:
+        """Put Approve/Cancel buttons under every change the agent proposed during this run."""
+        if not self.store:
+            return
+        for a in self.store.unshown_pending(since):
+            mins = max(1, round((a["expires"] - time.time()) / 60))
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve", callback_data=f"a:{a['id']}"),
+                                        InlineKeyboardButton("❌ Cancel", callback_data=f"c:{a['id']}")]])
+            await msg.reply_text(f"Approve this change?\n\n{a['summary']}\n\n(expires in {mins} min)",
+                                 reply_markup=kb)
+
+    async def on_button(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        if not self.is_allowed(update):
+            await q.answer("Not allowed.", show_alert=True)
+            return
+        try:
+            kind, aid = q.data.split(":", 1)
+        except (AttributeError, ValueError):
+            await q.answer()
+            return
+        if not self.store or not self.registry:
+            await q.answer("Actions aren't configured.", show_alert=True)
+            return
+        row = self.store.get(aid)
+        summary = row["summary"] if row else "(unknown action)"
+        who = f"tg:{update.effective_user.id}"
+        if kind == "c":
+            ok = self.store.claim(aid, "cancelled", who)
+            await q.answer("Cancelled." if ok else "Already decided or expired.")
+            await q.edit_message_text(f"{'❌ Cancelled' if ok else '⌛ Already decided or expired'}: {summary}")
+            return
+        if kind != "a":
+            await q.answer()
+            return
+        if not self.store.claim(aid, "approved", who):
+            await q.answer("Already decided or expired.", show_alert=True)
+            await q.edit_message_text(f"⌛ Already decided or expired: {summary}")
+            return
+        await q.answer("Running…")
+        await q.edit_message_text(f"⏳ Running: {summary}")
+        ok, result = await execute_approved(self.registry, self.store, aid)
+        await q.edit_message_text(f"{'✅ Done' if ok else '⚠️ Failed'}: {summary}\n\n{_fmt_result(result)}")
 
     def is_allowed(self, update: Update) -> bool:
         user = update.effective_user
@@ -100,6 +157,7 @@ class Bot:
         async with lock:
             stop = asyncio.Event()
             typing = asyncio.create_task(self._typing(update.effective_chat, stop))
+            started = time.time() - 1
             try:
                 session = self.sessions.get(chat_id)
                 result = await run_agent(self.agent, msg.text, session)
@@ -121,6 +179,7 @@ class Bot:
                     await msg.reply_photo(f, caption=p.stem[:200])
             for part in chunk(text or ("(sent)" if photos else "(no reply)")):
                 await msg.reply_text(part)
+            await self.show_pending(msg, started)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -148,14 +207,24 @@ def main(argv: list[str] | None = None) -> None:
     )
     state_dir = Path(os.environ.get("BOT_STATE_DIR", "/var/lib/homelab-mcp"))
     state_dir.mkdir(parents=True, exist_ok=True)
+    # The bot executes approved actions itself, with the same service config the MCP server uses.
+    store = registry = None
+    mcp_cfg = Path(os.environ.get("HOMELAB_MCP_CONFIG", "/etc/homelab-mcp/services.yaml"))
+    if mcp_cfg.is_file():
+        cfg = load_config(mcp_cfg, Path(os.environ.get("HOMELAB_MCP_ENV", "/etc/homelab-mcp/.env")))
+        store = ActionStore(cfg.actions_db)
+        registry = build_registry(build_services(cfg, httpx.AsyncClient(timeout=cfg.timeout)))
+    else:
+        log.warning("no %s: approval buttons disabled", mcp_cfg)
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
-              SessionStore(state_dir / "sessions.json"))
+              SessionStore(state_dir / "sessions.json"), store, registry)
 
     app = Application.builder().token(token).concurrent_updates(True).build()
     app.add_handler(CommandHandler("whoami", bot.whoami))
     app.add_handler(CommandHandler(["start", "help"], bot.help))
     app.add_handler(CommandHandler("new", bot.new))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.message))
+    app.add_handler(CallbackQueryHandler(bot.on_button))
     log.info("starting (agent=%s, allowed users=%d)", agent.kind, len(allowed))
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 

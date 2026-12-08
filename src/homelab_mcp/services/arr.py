@@ -224,3 +224,173 @@ def register(server, arr: Arr, ro) -> None:
         async def prowlarr_indexers(instance: str = "prowlarr") -> dict:
             """Prowlarr indexers with enabled state and which ones are currently failing/disabled."""
             return await arr.prowlarr_indexers(instance)
+
+
+# ---------------------------------------------------------------- lookups used by write actions
+LOOKUP = {"sonarr": "series/lookup", "radarr": "movie/lookup", "lidarr": "artist/lookup"}
+SEARCH_ALL = {"sonarr": "MissingEpisodeSearch", "radarr": "MissingMoviesSearch", "lidarr": "MissingAlbumSearch"}
+
+
+async def _post(arr: Arr, inst: ArrInstance, path: str, body: Any) -> Any:
+    return await request_json(arr.client, "POST", f"{inst.api_base}/{path}", service=inst.name,
+                              secrets=[inst.api_key], headers={"X-Api-Key": inst.api_key}, json=body)
+
+
+async def lookup(arr: Arr, name: str, term: str) -> dict[str, Any]:
+    inst = arr._inst(name, ("sonarr", "radarr", "lidarr"))
+    data = await arr._get(inst, LOOKUP[inst.kind], term=term)
+    items = []
+    for x in (data or [])[:10]:
+        if inst.kind == "sonarr":
+            items.append({"external_id": x.get("tvdbId"), "title": x.get("title"), "year": x.get("year"),
+                          "network": x.get("network"), "seasons": len(x.get("seasons") or []),
+                          "in_library": bool(x.get("id"))})
+        elif inst.kind == "radarr":
+            items.append({"external_id": x.get("tmdbId"), "title": x.get("title"), "year": x.get("year"),
+                          "in_library": bool(x.get("id"))})
+        else:
+            items.append({"external_id": x.get("foreignArtistId"), "title": x.get("artistName"),
+                          "type": x.get("artistType"), "in_library": bool(x.get("id"))})
+    return {"instance": name, "items": items}
+
+
+async def profiles(arr: Arr, name: str) -> dict[str, Any]:
+    inst = arr._inst(name, ("sonarr", "radarr", "lidarr"))
+    out = {"instance": name,
+           "quality_profiles": [p.get("name") for p in await arr._get(inst, "qualityprofile") or []],
+           "root_folders": [r.get("path") for r in await arr._get(inst, "rootfolder") or []]}
+    if inst.kind == "lidarr":
+        out["metadata_profiles"] = [p.get("name") for p in await arr._get(inst, "metadataprofile") or []]
+    return out
+
+
+async def _resolve(arr: Arr, inst: ArrInstance, path: str, wanted: str, label: str) -> dict:
+    rows = await arr._get(inst, path) or []
+    if not rows:
+        raise UpstreamError(f"{inst.name}: no {label}s configured")
+    if not wanted:
+        return rows[0]
+    hit = next((r for r in rows if wanted in (r.get("name"), r.get("path"))), None)
+    if hit is None:
+        opts = ", ".join(str(r.get("name") or r.get("path")) for r in rows)
+        raise UpstreamError(f"{inst.name}: no {label} '{wanted}'. Options: {opts}")
+    return hit
+
+
+# ---------------------------------------------------------------- write actions
+def register_actions(registry, arr: Arr) -> None:
+    from ..actions import ActionSpec
+
+    for name, inst in arr.instances.items():
+        if inst.kind not in LIBRARY:
+            continue
+
+        async def add(p, inst=inst):
+            if inst.kind == "sonarr":
+                found = await arr._get(inst, "series/lookup", term=f"tvdb:{p['external_id']}")
+            elif inst.kind == "radarr":
+                found = [await arr._get(inst, "movie/lookup/tmdb", tmdbId=p["external_id"])]
+            else:
+                found = await arr._get(inst, "artist/lookup", term=f"lidarr:{p['external_id']}")
+            if not found:
+                raise UpstreamError(f"{inst.name}: lookup found nothing for {p['external_id']}")
+            body = dict(found[0])
+            body.update(qualityProfileId=p["quality_profile_id"], rootFolderPath=p["root_folder"], monitored=True)
+            if inst.kind == "sonarr":
+                body.update(seasonFolder=True, addOptions={"searchForMissingEpisodes": p["search"], "monitor": "all"})
+            elif inst.kind == "radarr":
+                body.update(minimumAvailability="released", addOptions={"searchForMovie": p["search"]})
+            else:
+                body.update(metadataProfileId=p["metadata_profile_id"],
+                            addOptions={"searchForMissingAlbums": p["search"], "monitor": "all"})
+            res = await _post(arr, inst, LIBRARY[inst.kind], body)
+            return {"added": res.get("title") or res.get("artistName"), "id": res.get("id")}
+
+        async def search(p, inst=inst):
+            item = p.get("item_id")
+            if item is None:
+                body = {"name": SEARCH_ALL[inst.kind]}
+            elif inst.kind == "sonarr":
+                body = {"name": "SeriesSearch", "seriesId": int(item)}
+            elif inst.kind == "radarr":
+                body = {"name": "MoviesSearch", "movieIds": [int(item)]}
+            else:
+                body = {"name": "ArtistSearch", "artistId": int(item)}
+            res = await _post(arr, inst, "command", body)
+            return {"command": res.get("name"), "status": res.get("status")}
+
+        async def queue_remove(p, inst=inst):
+            await request_json(arr.client, "DELETE", f"{inst.api_base}/queue/{int(p['queue_id'])}", service=inst.name,
+                               secrets=[inst.api_key], headers={"X-Api-Key": inst.api_key},
+                               params={"removeFromClient": "true", "blocklist": str(bool(p["blocklist"])).lower()})
+            return {"removed": p["title"], "blocklisted": p["blocklist"]}
+
+        registry.add(ActionSpec(f"{name}.add", add))
+        registry.add(ActionSpec(f"{name}.search", search))
+        # Deletes a download from the client: always ask.
+        registry.add(ActionSpec(f"{name}.queue_remove", queue_remove, always_confirm=True))
+
+
+def register_writes(server, arr: Arr, ro, wr) -> None:
+    names = ", ".join(i.name for i in arr.instances.values() if i.kind in LIBRARY)
+
+    @server.tool(annotations=ro, description=f"Look up a show/movie/artist to add (searches TVDB/TMDB/MusicBrainz via the *arr). Instances: {names}")
+    async def arr_lookup(instance: str, term: str) -> dict:
+        return await lookup(arr, instance, term)
+
+    @server.tool(annotations=ro, description=f"Quality profiles and root folders available when adding. Instances: {names}")
+    async def arr_profiles(instance: str) -> dict:
+        return await profiles(arr, instance)
+
+
+def register_arr_actions_tools(server, arr: Arr, actions, wr) -> None:
+    names = ", ".join(i.name for i in arr.instances.values() if i.kind in LIBRARY)
+
+    @server.tool(annotations=wr, description=(
+        "Add a show/movie/artist to an *arr and optionally start searching. external_id comes from arr_lookup "
+        "(tvdbId / tmdbId / MusicBrainz id). quality_profile and root_folder default to the first configured; "
+        f"see arr_profiles. Instances: {names}"))
+    async def arr_add(instance: str, external_id: str, quality_profile: str = "", root_folder: str = "",
+                      search: bool = True) -> dict:
+        inst = arr._inst(instance, ("sonarr", "radarr", "lidarr"))
+        qp = await _resolve(arr, inst, "qualityprofile", quality_profile, "quality profile")
+        rf = await _resolve(arr, inst, "rootfolder", root_folder, "root folder")
+        params = {"external_id": external_id, "quality_profile_id": qp["id"], "root_folder": rf["path"],
+                  "search": search}
+        if inst.kind == "lidarr":
+            params["metadata_profile_id"] = (await _resolve(arr, inst, "metadataprofile", "", "metadata profile"))["id"]
+        hits = (await lookup(arr, instance, {"sonarr": f"tvdb:{external_id}", "radarr": f"tmdb:{external_id}",
+                                             "lidarr": f"lidarr:{external_id}"}[inst.kind]))["items"]
+        if not hits:
+            raise UpstreamError(f"{instance}: nothing found for id {external_id}")
+        h = hits[0]
+        if h.get("in_library"):
+            raise UpstreamError(f"{instance}: {h['title']} is already in the library")
+        label = f"{h['title']}" + (f" ({h['year']})" if h.get("year") else "")
+        return await actions.propose(f"{instance}.add", params,
+                                     f"{instance}: add {label}, profile {qp['name']}, {rf['path']}"
+                                     + (", search now" if search else ", no search"))
+
+    @server.tool(annotations=wr, description=(
+        "Trigger a search. With item_id (series/movie/artist id from arr_search_library) searches that item; "
+        f"without it searches everything missing. Instances: {names}"))
+    async def arr_search(instance: str, item_id: int | None = None) -> dict:
+        inst = arr._inst(instance, ("sonarr", "radarr", "lidarr"))
+        what = "all missing items"
+        if item_id is not None:
+            x = await arr._get(inst, f"{LIBRARY[inst.kind]}/{int(item_id)}")
+            what = x.get("title") or x.get("artistName") or str(item_id)
+        return await actions.propose(f"{instance}.search", {"item_id": item_id}, f"{instance}: search for {what}")
+
+    @server.tool(annotations=wr, description=(
+        "Remove a stuck/failed download from an *arr queue AND the download client, optionally blocklisting "
+        f"the release so it isn't grabbed again. queue_id from arr_queue. Always needs a tap. Instances: {names}"))
+    async def arr_queue_remove(instance: str, queue_id: int, blocklist: bool = True) -> dict:
+        q = await arr.queue(instance, 100)
+        item = next((i for i in q["items"] if i["id"] == queue_id), None)
+        if item is None:
+            raise UpstreamError(f"{instance}: queue item {queue_id} not found")
+        return await actions.propose(f"{instance}.queue_remove",
+                                     {"queue_id": queue_id, "blocklist": blocklist, "title": item["title"]},
+                                     f"{instance}: remove '{item['title']}' ({item['release']}) from queue and client"
+                                     + (" and blocklist it" if blocklist else ""))

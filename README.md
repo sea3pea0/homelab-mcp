@@ -7,8 +7,12 @@ UniFi Protect.
 Planned front end: **Telegram bot → Codex CLI (`codex exec`) → this server**. It also works from
 Claude Desktop / Claude Code or any MCP client.
 
-**Version 0.1 is read-only.** Write actions come next, each opt-in, with a two-step approval that only
-a human tap in Telegram can complete (the agent can never approve its own action).
+**Changes need a human tap.** Write tools only *propose* a change: it's stored in a small SQLite
+database and the Telegram bot shows it with Approve / Cancel buttons. Only an allow-listed Telegram user
+can approve, and the bot then executes the stored action itself. No MCP tool approves anything, so the
+agent can't approve its own action. Low-risk actions can be marked `auto` in `services.yaml`; locks,
+alarm, covers, queue removals and UniFi restarts always ask. Proposals expire after 15 minutes, and every
+action is logged (`homelab_recent_actions`).
 
 ## Tools
 
@@ -41,6 +45,19 @@ a human tap in Telegram can complete (the agent can never approve its own action
 | `protect_sensors` | Sensors and floodlights |
 | `protect_snapshot` | Current still from a camera (saved file; the bot sends it as a photo) |
 | `protect_events` \* | Recent smart detections, rings, motion |
+| `homelab_recent_actions` | Audit log of proposed/approved/done changes |
+
+### Change tools (approval unless `auto`)
+
+| Tool | What it does |
+|---|---|
+| `ha_call_service` | Lights, switches, climate, scenes, scripts, media, vacuums… (locks/alarm/covers always ask) |
+| `arr_lookup` / `arr_profiles` | Find a show/movie/artist to add; list profiles and root folders (read-only) |
+| `arr_add` | Add to Sonarr/Radarr/Lidarr and search |
+| `arr_search` | Search one item or everything missing |
+| `arr_queue_remove` | Remove a stuck download from queue and client, optionally blocklist (always asks) |
+| `overseerr_approve` / `overseerr_decline` / `overseerr_request` | Manage requests |
+| `unifi_restart_device` / `unifi_power_cycle_port` | Restart a device, power-cycle a PoE port (always ask) |
 
 \* Needs an optional **View Only local admin** on that console (the official API-key APIs don't expose
 these). UniFi tools never send anything but GETs, apart from that login.

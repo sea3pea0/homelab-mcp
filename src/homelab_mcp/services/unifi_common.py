@@ -31,6 +31,13 @@ class Console:
             params={k: v for k, v in params.items() if v is not None},
         )
 
+    async def api_post(self, path: str, body: dict) -> Any:
+        """POST with the API key. Only called from approved write actions."""
+        return await request_json(
+            self.client, "POST", f"{self.cfg.url}{path}", service=self.service, secrets=self._secrets,
+            headers={"X-API-KEY": self.cfg.api_key, "Accept": "application/json"}, json=body,
+        )
+
     async def api_bytes(self, path: str, **params: Any) -> bytes:
         try:
             resp = await self.client.get(f"{self.cfg.url}{path}", headers={"X-API-KEY": self.cfg.api_key},

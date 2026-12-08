@@ -107,3 +107,50 @@ def test_redact_and_demux_plain():
     assert "s3cr3t" not in _redact("connecting to postgres://app:s3cr3t@db/x")
     assert "abc.def" not in _redact("Authorization: Bearer abc.def")
     assert _demux(b"plain tty text") == "plain tty text"
+
+
+@respx.mock
+async def test_pull_skips_careful_then_update_checks_health(server, cfg, monkeypatch):
+    import homelab_mcp.services.portainer as ptm
+
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr("asyncio.sleep", nosleep)
+    conts = [
+        {"Id": "a1a1a1a1a1a1", "Names": ["/sonarr"], "State": "running", "Image": "lscr.io/linuxserver/sonarr:develop", "ImageID": "sha256:old"},
+        {"Id": "b2b2b2b2b2b2", "Names": ["/swag"], "State": "running", "Image": "lscr.io/linuxserver/swag", "ImageID": "sha256:s"},
+    ]
+    respx.get(f"{PTR}/api/endpoints").mock(return_value=httpx.Response(200, json=[{"Id": 2, "Name": "pea-docker"}]))
+    respx.get(f"{PTR}/api/endpoints/2/docker/containers/json").mock(return_value=httpx.Response(200, json=conts))
+    pull = respx.post(f"{PTR}/api/endpoints/2/docker/images/create").mock(
+        return_value=httpx.Response(200, text='{"status":"Status: Downloaded newer image for lscr.io/linuxserver/sonarr:develop"}'))
+    respx.get(f"{PTR}/api/endpoints/2/docker/images/json").mock(return_value=httpx.Response(200, json=[
+        {"Id": "sha256:new", "RepoTags": ["lscr.io/linuxserver/sonarr:develop"]}]))
+    out = payload(await call(server, "docker_pull_images"))
+    assert "skipping swag" in out["action"] and not pull.called
+    ok, res = await approve(cfg, out["action_id"])
+    assert ok and pull.calls[0].request.url.params["tag"] == "develop"
+    assert res["containers_ready_to_update"] == ["sonarr"]
+
+    rec = respx.post(f"{PTR}/api/docker/2/containers/a1a1a1a1a1a1/recreate").mock(
+        return_value=httpx.Response(200, json={"Id": "c3c3c3c3c3c3"}))
+    respx.get(f"{PTR}/api/endpoints/2/docker/containers/c3c3c3c3c3c3/json").mock(
+        return_value=httpx.Response(200, json={"State": {"Status": "running", "Health": {"Status": "healthy"}}}))
+    out = payload(await call(server, "docker_update_containers", containers=["sonarr"]))
+    assert out["status"] == "awaiting_approval" and not rec.called
+    ok, res = await approve(cfg, out["action_id"])
+    assert ok and res["updated"] == ["sonarr"] and res["failed"] == []
+
+
+@respx.mock
+async def test_prune_defaults_to_dangling(server, cfg):
+    respx.get(f"{PTR}/api/endpoints").mock(return_value=httpx.Response(200, json=[{"Id": 2, "Name": "pea-docker"}]))
+    respx.get(f"{PTR}/api/endpoints/2/docker/system/df").mock(return_value=httpx.Response(200, json={"Images": [
+        {"Containers": 0, "Size": 2e9, "RepoTags": []}, {"Containers": 0, "Size": 1e9, "RepoTags": ["x:1"]}]}))
+    prune = respx.post(f"{PTR}/api/endpoints/2/docker/images/prune").mock(
+        return_value=httpx.Response(200, json={"SpaceReclaimed": 2e9, "ImagesDeleted": [{"Deleted": "a"}]}))
+    out = payload(await call(server, "docker_prune_images"))
+    assert "1 dangling images (~2.0 GB)" in out["action"] and not prune.called
+    ok, res = await approve(cfg, out["action_id"])
+    assert ok and res["freed_gb"] == 2.0
+    assert prune.calls[0].request.url.params["filters"] == '{"dangling": ["true"]}'

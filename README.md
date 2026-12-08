@@ -54,6 +54,7 @@ action is logged (`homelab_recent_actions`).
 | `proxmox_overview` / `proxmox_guests` | Host CPU/RAM/swap, guests and their resource use |
 | `proxmox_storage` / `proxmox_backups` | Storage use, ZFS health, vzdump failures, newest backup per guest |
 | `docker_containers` | Containers (via Portainer); `problems_only` for stopped/unhealthy |
+| `docker_pending_updates` / `docker_disk_reclaimable` | Containers with a newer image downloaded; space old images use |
 | `docker_logs` / `docker_stats` | Recent logs (secrets redacted), CPU/memory of one container |
 | `homelab_recent_actions` | Audit log of proposed/approved/done changes |
 
@@ -73,6 +74,9 @@ action is logged (`homelab_recent_actions`).
 | `overseerr_approve` / `overseerr_decline` / `overseerr_request` | Manage requests |
 | `unifi_restart_device` / `unifi_power_cycle_port` | Restart a device, power-cycle a PoE port (always ask) |
 | `proxmox_power` | Start, clean shutdown or reboot a guest (shutdown/reboot always ask; no hard stop) |
+| `docker_pull_images` | Download newest images (DBs, Immich, Authentik, SWAG, tunnel, Portainer, codex-lb skipped unless named) |
+| `docker_update_containers` | Recreate on the new image, one at a time with a health check (always asks) |
+| `docker_prune_images` | Delete dangling (or all unused) images (always asks) |
 | `docker_container_action` | Start, restart or stop a container (stop always asks; no remove/redeploy) |
 | `plex_scan_library` / `plex_stop_stream` | Scan a library; stop a stream with a message (stop always asks) |
 

@@ -104,6 +104,7 @@ def build_registry(s: Services) -> ActionRegistry:
         pm_mod.register_actions(reg, s.proxmox)
     if s.portainer:
         pt_mod.register_actions(reg, s.portainer)
+        pt_mod.register_update_actions(reg, s.portainer)
     return reg
 
 
@@ -140,6 +141,7 @@ def build_server(cfg: Config, client: httpx.AsyncClient, store: ActionStore | No
     if s.portainer:
         pt_mod.register(server, s.portainer, READ_ONLY)
         pt_mod.register_writes(server, s.portainer, actions, WRITE)
+        pt_mod.register_updates(server, s.portainer, actions, READ_ONLY, WRITE)
 
     problems = list(cfg.problems)
 

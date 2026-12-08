@@ -185,3 +185,185 @@ def register_writes(server, pt: Portainer, actions, wr) -> None:
             note = " (web access to your apps may drop for a moment)"
         return await actions.propose(f"docker.{command}", {"endpoint": ep["Id"], "id": c["Id"], "name": name},
                                      f"Docker: {command} {name} (now {c.get('Status')}){note}")
+
+
+# ---------------------------------------------------------------- image updates
+# Stateful images where a surprise upgrade can corrupt data or need a migration: skipped unless named.
+# Also the front door (SWAG, tunnel, Authentik), Portainer itself and custom builds such as codex-lb.
+CAREFUL = re.compile(r"(?i)postgres|mysql|mariadb|mongo|redis|valkey|pgvecto|vectorchord|immich|authentik|influx"
+                     r"|swag|cloudflared|portainer|codex-lb")
+PULL_TIMEOUT = 900.0
+
+
+def _ref(image: str) -> tuple[str, str]:
+    """'lscr.io/linuxserver/sonarr:latest' -> ('lscr.io/linuxserver/sonarr', 'latest')."""
+    if "@" in image:
+        return image, ""
+    name, _, tag = image.rpartition(":")
+    if not name or "/" in tag:
+        return image, "latest"
+    return name, tag
+
+
+async def _images(pt: Portainer, ep_id: int) -> list[dict]:
+    return await pt._req("GET", f"/endpoints/{ep_id}/docker/images/json") or []
+
+
+async def pending_updates(pt: Portainer) -> dict[str, Any]:
+    """Containers whose image tag now points at a newer local image than the one they run."""
+    out = []
+    for ep in await pt.endpoints():
+        tag_to_id = {t: i["Id"] for i in await _images(pt, ep["Id"]) for t in (i.get("RepoTags") or [])}
+        for c in await pt._req("GET", f"/endpoints/{ep['Id']}/docker/containers/json", all=1) or []:
+            img = c.get("Image", "")
+            want = tag_to_id.get(img) or tag_to_id.get(f"{img}:latest")
+            if want and c.get("ImageID") and want != c["ImageID"]:
+                out.append({"name": _name(c), "image": img, "state": c.get("State"),
+                            "careful": bool(CAREFUL.search(img))})
+    return {"count": len(out), "ready_to_update": out,
+            "note": "These have a newer image downloaded; docker_update_containers recreates them."}
+
+
+async def reclaimable(pt: Portainer) -> dict[str, Any]:
+    total_dangling = total_unused = n_dangling = n_unused = 0
+    for ep in await pt.endpoints():
+        df = await pt._req("GET", f"/endpoints/{ep['Id']}/docker/system/df") or {}
+        for i in df.get("Images") or []:
+            if i.get("Containers", 0) == 0:
+                size = i.get("Size") or 0
+                n_unused += 1
+                total_unused += size
+                if not i.get("RepoTags") or i.get("RepoTags") == ["<none>:<none>"]:
+                    n_dangling += 1
+                    total_dangling += size
+    return {"dangling_images": n_dangling, "dangling_gb": round(total_dangling / 1e9, 1),
+            "unused_images": n_unused, "unused_gb": round(total_unused / 1e9, 1)}
+
+
+def register_updates(server, pt: Portainer, actions, ro, wr) -> None:
+    @server.tool(annotations=ro)
+    async def docker_pending_updates() -> dict:
+        """Containers that have a newer image already downloaded but are still running the old one."""
+        return await pending_updates(pt)
+
+    @server.tool(annotations=ro)
+    async def docker_disk_reclaimable() -> dict:
+        """How much space old Docker images take: dangling (untagged) and all unused images."""
+        return await reclaimable(pt)
+
+    @server.tool(annotations=wr)
+    async def docker_pull_images(containers: list[str] | None = None, include_careful: bool = False) -> dict:
+        """Download the newest image for some containers (names) or, with none given, every running container.
+        Only downloads: running containers are untouched until docker_update_containers. Databases, Immich,
+        Authentik, SWAG, the tunnel, Portainer and codex-lb are skipped unless include_careful=True or named
+        explicitly. Needs a tap."""
+        rows = [(e, c) for e, c in await pt.containers_raw()]
+        if containers:
+            picked = [await pt.find(n) for n in containers]
+        else:
+            picked = [(e, c) for e, c in rows if c.get("State") == "running"
+                      and (include_careful or not CAREFUL.search(c.get("Image", "")))]
+        images = sorted({(e["Id"], c.get("Image", "")) for e, c in picked if not c.get("Image", "").startswith("sha256:")})
+        if not images:
+            raise UpstreamError("docker: nothing to pull")
+        skipped = sorted({_name(c) for e, c in rows if c.get("State") == "running" and not containers
+                          and not include_careful and CAREFUL.search(c.get("Image", ""))})
+        summary = f"Docker: download newest images for {len(images)} image(s)"
+        if skipped:
+            summary += f" (skipping {', '.join(skipped[:12])})"
+        return await actions.propose("docker.pull", {"images": [list(i) for i in images]}, summary)
+
+    @server.tool(annotations=wr)
+    async def docker_update_containers(containers: list[str]) -> dict:
+        """Recreate containers on their newest image, keeping their settings (Portainer 'recreate' with pull).
+        Use docker_pending_updates to see which are ready. Each restarts briefly. Always needs a tap."""
+        if not containers:
+            raise UpstreamError("docker: name the containers to update")
+        picked = [await pt.find(n) for n in containers[:30]]
+        names = [_name(c) for _, c in picked]
+        careful = [n for (_, c), n in zip(picked, names) if CAREFUL.search(c.get("Image", ""))]
+        warn = f"\n⚠️ Stateful app(s), check release notes first: {', '.join(careful)}" if careful else ""
+        return await actions.propose("docker.update",
+                                     {"targets": [{"endpoint": e["Id"], "id": c["Id"], "name": _name(c)} for e, c in picked]},
+                                     f"Docker: update and restart {', '.join(names)}{warn}")
+
+    @server.tool(annotations=wr)
+    async def docker_prune_images(all_unused: bool = False) -> dict:
+        """Delete old Docker images to free disk. Default: only dangling (untagged leftovers from updates).
+        all_unused=True also removes tagged images no container uses (they'd be re-downloaded if needed).
+        Always needs a tap."""
+        r = await reclaimable(pt)
+        what = (f"all {r['unused_images']} unused images (~{r['unused_gb']} GB)" if all_unused
+                else f"{r['dangling_images']} dangling images (~{r['dangling_gb']} GB)")
+        return await actions.propose("docker.prune", {"all_unused": all_unused}, f"Docker: delete {what}")
+
+
+def register_update_actions(registry, pt: Portainer) -> None:
+    from ..actions import ActionSpec
+    import json as _json
+
+    async def pull(p):
+        done, failed = [], []
+        for ep_id, image in p["images"]:
+            name, tag = _ref(image)
+            try:
+                resp = await pt.client.post(f"{pt.cfg.url}/api/endpoints/{int(ep_id)}/docker/images/create",
+                                            headers={"X-API-Key": pt.cfg.api_key},
+                                            params={"fromImage": name, **({"tag": tag} if tag else {})},
+                                            timeout=PULL_TIMEOUT)
+                text = resp.text
+                if resp.status_code >= 400 or '"error"' in text:
+                    failed.append(f"{image}: {text[-160:] if resp.status_code < 500 else resp.status_code}")
+                elif "Downloaded newer image" in text:
+                    done.append(image)
+            except httpx.HTTPError as e:
+                failed.append(f"{image}: {type(e).__name__}")
+        ready = (await pending_updates(pt))["ready_to_update"]
+        return {"newer_images": done, "failed": failed[:10],
+                "containers_ready_to_update": [r["name"] for r in ready]}
+
+    async def update(p):
+        import asyncio
+        ok, failed = [], []
+        for t in p["targets"]:  # one at a time, each checked before the next
+            resp = await pt.client.post(f"{pt.cfg.url}/api/docker/{int(t['endpoint'])}/containers/{t['id']}/recreate",
+                                        headers={"X-API-Key": pt.cfg.api_key}, json={"PullImage": True},
+                                        timeout=PULL_TIMEOUT)
+            if resp.status_code >= 400:
+                failed.append(f"{t['name']}: recreate failed (HTTP {resp.status_code})")
+                break
+            new_id = (resp.json() or {}).get("Id") if "json" in resp.headers.get("content-type", "") else None
+            state = "unknown"
+            for _ in range(10):
+                await asyncio.sleep(3)
+                try:
+                    info = await pt._req("GET", f"/endpoints/{int(t['endpoint'])}/docker/containers/{new_id or t['name']}/json")
+                except UpstreamError:
+                    continue
+                st = info.get("State") or {}
+                state = (st.get("Health") or {}).get("Status") or st.get("Status") or "unknown"
+                if state in ("healthy", "exited", "dead", "unhealthy") or (state == "running" and not st.get("Health")):
+                    break
+            if state in ("running", "healthy"):
+                ok.append(t["name"])
+            else:
+                failed.append(f"{t['name']}: came back '{state}'")
+                break
+        left = [t["name"] for t in p["targets"]][len(ok) + len(failed):]
+        return {"updated": ok, "failed": failed, "not_attempted": left}
+
+    async def prune(p):
+        filters = _json.dumps({"dangling": ["false" if p["all_unused"] else "true"]})
+        freed, deleted = 0, 0
+        for ep in await pt.endpoints():
+            r = await request_json(pt.client, "POST", f"{pt.cfg.url}/api/endpoints/{ep['Id']}/docker/images/prune",
+                                   service="portainer", secrets=[pt.cfg.api_key],
+                                   headers={"X-API-Key": pt.cfg.api_key}, params={"filters": filters},
+                                   timeout=PULL_TIMEOUT)
+            freed += (r or {}).get("SpaceReclaimed") or 0
+            deleted += len((r or {}).get("ImagesDeleted") or [])
+        return {"deleted_layers": deleted, "freed_gb": round(freed / 1e9, 1)}
+
+    registry.add(ActionSpec("docker.pull", pull))
+    registry.add(ActionSpec("docker.update", update, always_confirm=True))
+    registry.add(ActionSpec("docker.prune", prune, always_confirm=True))

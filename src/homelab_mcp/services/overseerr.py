@@ -7,7 +7,7 @@ from urllib.parse import quote
 import httpx
 
 from ..config import OverseerrConfig
-from ..http import UpstreamError, request_json
+from ..upstream import UpstreamError, request_json
 
 STATUS = {1: "pending", 2: "approved", 3: "declined", 4: "failed", 5: "completed"}
 MEDIA_STATUS = {1: "unknown", 2: "pending", 3: "processing", 4: "partially_available", 5: "available", 6: "deleted"}

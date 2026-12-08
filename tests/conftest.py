@@ -2,7 +2,7 @@ import httpx
 import pytest
 from mcp.client import Client
 
-from homelab_mcp.config import ArrInstance, Config, HAConfig, OverseerrConfig, QbitConfig
+from homelab_mcp.config import ArrInstance, Config, HAConfig, OverseerrConfig, QbitConfig, UnifiConsole
 from homelab_mcp.server import build_server
 
 HA = "http://ha.test:8123"
@@ -11,11 +11,15 @@ RADARR = "http://arr.test:7878"
 PROWLARR = "http://arr.test:9696"
 QB = "http://qb.test:8080"
 OV = "http://ov.test:5055"
+UDM = "https://udm.test"
+NVR = "https://nvr.test"
 
 
 @pytest.fixture
-def cfg():
+def cfg(tmp_path):
     return Config(
+        unifi=UnifiConsole(UDM, "udm-key", username="ro", password="ro-pass"),
+        protect=UnifiConsole(NVR, "nvr-key", username="ro", password="ro-pass", snapshot_dir=str(tmp_path / "snaps")),
         homeassistant=HAConfig(HA, "ha-secret-token"),
         arr={
             "sonarr": ArrInstance("sonarr", "sonarr", SONARR, "sonarr-key"),

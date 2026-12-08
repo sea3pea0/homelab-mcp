@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from ..config import ArrInstance
-from ..http import UpstreamError, request_json
+from ..upstream import UpstreamError, request_json
 
 LIBRARY = {"sonarr": "series", "radarr": "movie", "lidarr": "artist"}
 

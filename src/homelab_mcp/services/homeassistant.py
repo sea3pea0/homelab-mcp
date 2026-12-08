@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from ..config import HAConfig
-from ..http import UpstreamError, request_json
+from ..upstream import UpstreamError, request_json
 
 
 def _slim_state(s: dict[str, Any]) -> dict[str, Any]:

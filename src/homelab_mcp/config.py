@@ -75,12 +75,27 @@ class OverseerrConfig:
 
 
 @dataclass
+class UnifiConsole:
+    """A UniFi OS console (UDM for Network, UNVR for Protect)."""
+    url: str
+    api_key: str = field(repr=False)
+    verify_tls: bool = False
+    site: str = "default"
+    # Optional View Only local admin for data the API-key API lacks (health, alarms, events).
+    username: str | None = field(default=None, repr=False)
+    password: str | None = field(default=None, repr=False)
+    snapshot_dir: str = "/var/lib/homelab-mcp/snapshots"
+
+
+@dataclass
 class Config:
     timeout: float = 15.0
     homeassistant: HAConfig | None = None
     arr: dict[str, ArrInstance] = field(default_factory=dict)
     qbittorrent: QbitConfig | None = None
     overseerr: OverseerrConfig | None = None
+    unifi: UnifiConsole | None = None
+    protect: UnifiConsole | None = None
     problems: list[str] = field(default_factory=list)
 
 
@@ -138,5 +153,26 @@ def load_config(config_path: Path, env_path: Path | None = None) -> Config:
             cfg.overseerr = OverseerrConfig(ov["url"].rstrip("/"),
                                             _secret(ov.get("api_key_env"), "overseerr"))
         attempt("overseerr", _ov)
+
+    for key in ("unifi", "protect"):
+        sec = data.get(key)
+        if not _enabled(sec):
+            continue
+        def _console(key=key, sec=sec):
+            user_env, pass_env = sec.get("username_env"), sec.get("password_env")
+            username = os.environ.get(user_env, "") if user_env else ""
+            password = os.environ.get(pass_env, "") if pass_env else ""
+            if bool(username) != bool(password):
+                cfg.problems.append(f"{key}: username and password must both be set; login features off")
+                username = password = ""
+            setattr(cfg, key, UnifiConsole(
+                url=sec["url"].rstrip("/"),
+                api_key=_secret(sec.get("api_key_env"), key),
+                verify_tls=bool(sec.get("verify_tls", False)),
+                site=str(sec.get("site", "default")),
+                username=username or None, password=password or None,
+                snapshot_dir=str(sec.get("snapshot_dir", "/var/lib/homelab-mcp/snapshots")),
+            ))
+        attempt(key, _console)
 
     return cfg

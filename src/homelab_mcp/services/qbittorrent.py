@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from ..config import QbitConfig
-from ..http import UpstreamError, request_json
+from ..upstream import UpstreamError, request_json
 
 FILTERS = ("all", "downloading", "seeding", "completed", "paused", "stopped", "active",
            "inactive", "stalled", "stalled_uploading", "stalled_downloading", "errored")

@@ -1,7 +1,8 @@
 # homelab-mcp
 
 An [MCP](https://modelcontextprotocol.io) server for the home network: Home Assistant, the *arr stack
-(Sonarr, Radarr, Lidarr, Prowlarr, 1080p and 4K instances), qBittorrent and Overseerr.
+(Sonarr, Radarr, Lidarr, Prowlarr, 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network and
+UniFi Protect.
 
 Planned front end: **Telegram bot → Codex CLI (`codex exec`) → this server**. It also works from
 Claude Desktop / Claude Code or any MCP client.
@@ -31,6 +32,18 @@ a human tap in Telegram can complete (the agent can never approve its own action
 | `qbit_list_torrents` | Torrents by filter/category/name |
 | `overseerr_requests` | Requests by status |
 | `overseerr_search` | Search TMDB with availability in 1080p and 4K |
+| `unifi_overview` | Device states, devices not online, firmware updates, client count |
+| `unifi_devices` / `unifi_device_stats` | Gateway, switches, APs; live CPU/mem/uptime/uplink |
+| `unifi_clients` | Connected clients by name/IP/MAC |
+| `unifi_health` \* | WAN/ISP, LAN, WLAN, VPN health |
+| `unifi_alarms` \* | Active alarms |
+| `protect_overview` | Cameras and connection state |
+| `protect_sensors` | Sensors and floodlights |
+| `protect_snapshot` | Current still from a camera (saved file; the bot sends it as a photo) |
+| `protect_events` \* | Recent smart detections, rings, motion |
+
+\* Needs an optional **View Only local admin** on that console (the official API-key APIs don't expose
+these). UniFi tools never send anything but GETs, apart from that login.
 
 ## Security model
 

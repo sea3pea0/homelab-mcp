@@ -26,3 +26,21 @@ overseerr:
 
 # Seconds before any upstream HTTP call gives up.
 timeout: 15
+
+# UniFi consoles use self-signed certs on the LAN, so TLS verification is off by default.
+unifi:
+  url: https://192.168.1.1
+  api_key_env: UNIFI_API_KEY          # UDM: Settings > Control Plane > Integrations
+  site: default                       # session-API site name (health/alarms)
+  # Optional View Only local admin, for WAN/ISP health and alarms (not in the API-key API):
+  username_env: UNIFI_RO_USERNAME
+  password_env: UNIFI_RO_PASSWORD
+
+protect:
+  url: https://192.168.1.103
+  api_key_env: PROTECT_API_KEY        # UNVR: Settings > Control Plane > Integrations
+  # Optional View Only local admin on the UNVR, for the recent-detections list:
+  username_env: PROTECT_RO_USERNAME
+  password_env: PROTECT_RO_PASSWORD
+  # Snapshots are written here so the Telegram bot can send them as photos.
+  snapshot_dir: /var/lib/homelab-mcp/snapshots

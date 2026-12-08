@@ -1,0 +1,122 @@
+"""UniFi Network on the UDM. Strictly read-only."""
+from __future__ import annotations
+
+from typing import Any
+
+from .unifi_common import Console, paged
+
+BASE = "/proxy/network/integration/v1"
+
+
+class UnifiNetwork:
+    def __init__(self, console: Console):
+        self.c = console
+        self._site_id: str | None = None
+
+    async def site_id(self) -> str:
+        if self._site_id is None:
+            sites, _ = await paged(self.c, f"{BASE}/sites", 50)
+            want = self.c.cfg.site
+            match = next((s for s in sites if s.get("internalReference") == want or s.get("name") == want), None)
+            self._site_id = (match or sites[0])["id"]
+        return self._site_id
+
+    async def overview(self) -> dict[str, Any]:
+        info = await self.c.api(f"{BASE}/info")
+        sid = await self.site_id()
+        devices, dtotal = await paged(self.c, f"{BASE}/sites/{sid}/devices", 500)
+        _, ctotal = await paged(self.c, f"{BASE}/sites/{sid}/clients", 1)
+        states: dict[str, int] = {}
+        for d in devices:
+            states[d.get("state", "?")] = states.get(d.get("state", "?"), 0) + 1
+        offline = [d.get("name") for d in devices if d.get("state") not in ("ONLINE", None)]
+        updatable = [d.get("name") for d in devices if d.get("firmwareUpdatable")]
+        return {"network_app_version": info.get("applicationVersion"), "devices": dtotal,
+                "device_states": states, "not_online": offline, "firmware_updates": updatable,
+                "clients_connected": ctotal}
+
+    async def devices(self, query: str = "") -> dict[str, Any]:
+        sid = await self.site_id()
+        devices, total = await paged(self.c, f"{BASE}/sites/{sid}/devices", 500)
+        q = query.lower()
+        out = [{"id": d.get("id"), "name": d.get("name"), "model": d.get("model"), "ip": d.get("ipAddress"),
+                "mac": d.get("macAddress"), "state": d.get("state"), "firmware": d.get("firmwareVersion"),
+                "update_available": d.get("firmwareUpdatable")}
+               for d in devices if not q or q in f"{d.get('name')} {d.get('model')} {d.get('ipAddress')}".lower()]
+        return {"total": total, "items": out}
+
+    async def device_stats(self, device_id: str) -> dict[str, Any]:
+        sid = await self.site_id()
+        s = await self.c.api(f"{BASE}/sites/{sid}/devices/{device_id}/statistics/latest")
+        return {"uptime_h": round((s.get("uptimeSec") or 0) / 3600, 1), "cpu_pct": s.get("cpuUtilizationPct"),
+                "mem_pct": s.get("memoryUtilizationPct"), "load_1m": s.get("loadAverage1Min"),
+                "last_heartbeat": s.get("lastHeartbeatAt"), "uplink": s.get("uplink"),
+                "interfaces": s.get("interfaces")}
+
+    async def clients(self, query: str = "", limit: int = 50) -> dict[str, Any]:
+        sid = await self.site_id()
+        clients, total = await paged(self.c, f"{BASE}/sites/{sid}/clients", 1000)
+        q = query.lower()
+        out = []
+        for c in clients:
+            if q and q not in f"{c.get('name')} {c.get('ipAddress')} {c.get('macAddress')}".lower():
+                continue
+            out.append({"name": c.get("name"), "type": c.get("type"), "ip": c.get("ipAddress"),
+                        "mac": c.get("macAddress"), "connected_at": c.get("connectedAt"),
+                        "uplink_device": c.get("uplinkDeviceId"), "access": (c.get("access") or {}).get("type")})
+        limit = max(1, min(limit, 200))
+        return {"connected": total, "total_matches": len(out), "items": out[:limit]}
+
+    async def health(self) -> dict[str, Any]:
+        data = await self.c.session(f"/proxy/network/api/s/{self.c.cfg.site}/stat/health")
+        out = []
+        for sub in data.get("data", []):
+            item = {"subsystem": sub.get("subsystem"), "status": sub.get("status")}
+            for k in ("wan_ip", "isp_name", "latency", "uptime", "xput_up", "xput_down", "speedtest_ping",
+                      "num_user", "num_guest", "num_ap", "num_sw", "num_disconnected", "drops"):
+                if k in sub:
+                    item[k] = sub[k]
+            if "uptime_stats" in sub:
+                item["wan_uptime_stats"] = sub["uptime_stats"]
+            out.append(item)
+        return {"subsystems": out}
+
+    async def alarms(self, limit: int = 25) -> dict[str, Any]:
+        data = await self.c.session(f"/proxy/network/api/s/{self.c.cfg.site}/stat/alarm", archived="false")
+        rows = sorted(data.get("data", []), key=lambda a: a.get("time", 0), reverse=True)
+        out = [{"time": a.get("datetime"), "key": a.get("key"), "message": a.get("msg"),
+                "device": a.get("ap_name") or a.get("sw_name") or a.get("gw_name")} for a in rows[:limit]]
+        return {"active": len(rows), "items": out}
+
+
+def register(server, net: UnifiNetwork, ro) -> None:
+    @server.tool(annotations=ro)
+    async def unifi_overview() -> dict:
+        """UniFi network summary: device counts by state, devices not online, pending firmware, client count."""
+        return await net.overview()
+
+    @server.tool(annotations=ro)
+    async def unifi_devices(query: str = "") -> dict:
+        """UniFi devices (gateway, switches, APs) with model, IP, state and firmware. Optional text filter."""
+        return await net.devices(query)
+
+    @server.tool(annotations=ro)
+    async def unifi_device_stats(device_id: str) -> dict:
+        """Live CPU, memory, uptime and uplink of one UniFi device (id from unifi_devices)."""
+        return await net.device_stats(device_id)
+
+    @server.tool(annotations=ro)
+    async def unifi_clients(query: str = "", limit: int = 50) -> dict:
+        """Connected clients with IP, MAC and connection type. Filter by name, IP or MAC."""
+        return await net.clients(query, limit)
+
+    if net.c.has_login:
+        @server.tool(annotations=ro)
+        async def unifi_health() -> dict:
+            """WAN/ISP, LAN, WLAN and VPN health: status, WAN IP, latency, throughput, uptime."""
+            return await net.health()
+
+        @server.tool(annotations=ro)
+        async def unifi_alarms(limit: int = 25) -> dict:
+            """Active (unarchived) UniFi alarms, newest first."""
+            return await net.alarms(limit)

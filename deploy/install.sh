@@ -15,8 +15,10 @@ install -d -o homelab -g homelab -m 750 "$BASE" "$BASE/agent" "$BASE/.codex"
 install -d -o homelab -g homelab -m 700 /var/lib/homelab-mcp /var/lib/homelab-mcp/snapshots
 install -d -o homelab -g homelab -m 700 /etc/homelab-mcp
 
+# A git checkout is updated; an unpacked release tarball in $BASE/app is used as is.
 if [ -d "$BASE/app/.git" ]; then sudo -u homelab git -C "$BASE/app" pull -q --ff-only
-else sudo -u homelab git clone -q "$REPO" "$BASE/app"; fi
+elif [ ! -f "$BASE/app/pyproject.toml" ]; then sudo -u homelab git clone -q "$REPO" "$BASE/app"; fi
+chown -R homelab:homelab "$BASE/app"
 [ -x "$BASE/venv/bin/pip" ] || sudo -u homelab python3 -m venv "$BASE/venv"
 sudo -u homelab "$BASE/venv/bin/pip" install -q --upgrade "$BASE/app[bot]"
 

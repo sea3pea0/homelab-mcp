@@ -41,6 +41,7 @@ action is logged (`homelab_recent_actions`).
 | `unifi_clients` | Connected clients by name/IP/MAC |
 | `unifi_health` \* | WAN/ISP, LAN, WLAN, VPN health |
 | `unifi_alarms` \* | Active alarms |
+| `ha_list_automations` / `ha_get_automation` | Automations, last triggered, config of UI-made ones |
 | `arr_episodes` / `arr_movie_file` | Episode and file ids, quality and release on disk |
 | `protect_overview` | Cameras and connection state |
 | `protect_sensors` | Sensors and floodlights |
@@ -56,6 +57,7 @@ action is logged (`homelab_recent_actions`).
 | Tool | What it does |
 |---|---|
 | `ha_call_service` | Lights, switches, climate, scenes, scripts, media, vacuums… (locks/alarm/covers always ask) |
+| `ha_save_automation` / `ha_delete_automation` | Create or change a UI automation (full YAML or diff shown; only device-control and notify services; always asks) |
 | `arr_lookup` / `arr_profiles` | Find a show/movie/artist to add; list profiles and root folders (read-only) |
 | `arr_add` | Add to Sonarr/Radarr/Lidarr and search |
 | `arr_search` | Search one item, one season, specific episodes, or everything missing |

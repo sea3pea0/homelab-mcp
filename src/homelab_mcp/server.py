@@ -81,6 +81,7 @@ def build_registry(s: Services) -> ActionRegistry:
     reg = ActionRegistry()
     if s.ha:
         ha_mod.register_actions(reg, s.ha)
+        ha_mod.register_automation_actions(reg, s.ha)
     if s.arr:
         arr_mod.register_actions(reg, s.arr)
     if s.ov:
@@ -101,6 +102,7 @@ def build_server(cfg: Config, client: httpx.AsyncClient, store: ActionStore | No
     if s.ha:
         ha_mod.register(server, s.ha, READ_ONLY)
         ha_mod.register_writes(server, s.ha, actions, WRITE)
+        ha_mod.register_automations(server, s.ha, actions, READ_ONLY, WRITE)
     if s.arr:
         arr_mod.register(server, s.arr, READ_ONLY)
         arr_mod.register_writes(server, s.arr, READ_ONLY, WRITE)

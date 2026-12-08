@@ -184,3 +184,204 @@ def register_writes(server, ha: HomeAssistant, actions, wr) -> None:
         return await actions.propose(f"ha.{domain}.{service}",
                                      {"domain": domain, "service": service, "entity_id": entity_id, "data": data or {}},
                                      summary)
+
+
+# ---------------------------------------------------------------- automations
+# Services an automation the agent writes may call. Anything else (shell_command, rest_command, hassio,
+# homeassistant.restart, ...) is refused: Chris can still add those himself in the HA editor.
+AUTOMATION_EXTRA_SERVICES = {"notify", "persistent_notification", "tts", "timer", "counter", "input_text",
+                             "input_datetime", "logbook", "telegram_bot"}
+HOMEASSISTANT_SAFE = {"turn_on", "turn_off", "toggle", "update_entity"}
+MAX_PREVIEW = 2500
+
+
+def _services_in(node: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("action", "service") and isinstance(v, str):
+                found.append(v)
+            else:
+                found.extend(_services_in(v))
+    elif isinstance(node, list):
+        for v in node:
+            found.extend(_services_in(v))
+    return found
+
+
+def check_automation(config: dict) -> dict:
+    """Validate shape and allowed services; returns a cleaned copy (without 'id')."""
+    if not isinstance(config, dict):
+        raise UpstreamError("homeassistant: automation config must be an object")
+    cfg = {k: v for k, v in config.items() if k != "id"}
+    if not str(cfg.get("alias") or "").strip():
+        raise UpstreamError("homeassistant: automation needs an alias (its name)")
+    if not (cfg.get("triggers") or cfg.get("trigger")):
+        raise UpstreamError("homeassistant: automation needs at least one trigger")
+    if not (cfg.get("actions") or cfg.get("action")):
+        raise UpstreamError("homeassistant: automation needs at least one action")
+    bad = []
+    for svc in _services_in({k: v for k, v in cfg.items() if k in ("actions", "action")}):
+        if "{{" in svc or "{%" in svc:
+            bad.append(f"{svc} (templated service names aren't allowed)")
+            continue
+        domain, _, name = svc.partition(".")
+        if domain == "homeassistant" and name in HOMEASSISTANT_SAFE:
+            continue
+        if domain not in WRITE_DOMAINS and domain not in AUTOMATION_EXTRA_SERVICES:
+            bad.append(svc)
+    if bad:
+        raise UpstreamError("homeassistant: these services can't go in an automation made from chat: "
+                            + ", ".join(bad) + ". Add them in the Home Assistant editor instead.")
+    return cfg
+
+
+class Automations:
+    def __init__(self, ha: HomeAssistant):
+        self.ha = ha
+
+    async def _req(self, method: str, path: str, body: Any = None) -> Any:
+        try:
+            return await request_json(
+                self.ha.client, method, f"{self.ha.cfg.url}/api/config/automation/config/{path}",
+                service="homeassistant", secrets=[self.ha.cfg.token],
+                headers={"Authorization": f"Bearer {self.ha.cfg.token}"},
+                **({"json": body} if body is not None else {}))
+        except UpstreamError as e:
+            if "authentication failed" in str(e):
+                raise UpstreamError("homeassistant: editing automations needs the token of an admin user") from None
+            raise
+
+    async def list(self, query: str = "") -> dict[str, Any]:
+        states = await self.ha._get("states")
+        q = query.lower().strip()
+        out = []
+        for s in states:
+            eid = s.get("entity_id", "")
+            if not eid.startswith("automation."):
+                continue
+            a = s.get("attributes") or {}
+            if q and q not in eid.lower() and q not in str(a.get("friendly_name", "")).lower():
+                continue
+            out.append({"entity_id": eid, "name": a.get("friendly_name"), "enabled": s.get("state") == "on",
+                        "last_triggered": a.get("last_triggered")})
+        return {"count": len(out), "automations": out[:200]}
+
+    async def _id_for(self, entity_id: str) -> str:
+        if not entity_id.startswith("automation."):
+            raise UpstreamError("homeassistant: give an automation.* entity id")
+        a = (await self.ha._get(f"states/{entity_id}")).get("attributes") or {}
+        if not a.get("id"):
+            raise UpstreamError(f"homeassistant: {entity_id} has no id, so it's defined in a YAML file and "
+                                "can't be edited from here")
+        return str(a["id"])
+
+    async def config(self, aid: str, entity_id: str) -> dict:
+        """Config of a UI-managed (automations.yaml) automation; package automations give 404."""
+        try:
+            return await self._req("GET", aid)
+        except UpstreamError as e:
+            if "HTTP 404" in str(e) or "HTTP 400" in str(e):
+                raise UpstreamError(f"homeassistant: {entity_id} lives in a YAML package, not in the UI editor, "
+                                    "so it can't be read or changed from here. It can still be turned on/off "
+                                    "or run with ha_call_service (domain automation).") from None
+            raise
+
+    async def get(self, entity_id: str) -> dict[str, Any]:
+        aid = await self._id_for(entity_id)
+        return {"entity_id": entity_id, "id": aid, "config": await self.config(aid, entity_id)}
+
+
+def _preview(cfg: dict) -> str:
+    import yaml
+    text = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True, default_flow_style=False).strip()
+    if len(text) > MAX_PREVIEW:
+        raise UpstreamError("homeassistant: that automation is too long to review in Telegram; split it up "
+                            "or build it in the Home Assistant editor")
+    return text
+
+
+def _security_flag(cfg: dict) -> str:
+    hits = sorted({svc.split(".", 1)[0] for svc in _services_in(cfg.get("actions") or cfg.get("action"))
+                   if svc.split(".", 1)[0] in ALWAYS_CONFIRM_DOMAINS})
+    return f"\n⚠️ Controls {', '.join(hits)} automatically, with no tap each time." if hits else ""
+
+
+def _diff(old: dict, new: dict) -> str:
+    import difflib
+
+    import yaml
+    a = yaml.safe_dump({k: v for k, v in (old or {}).items() if k != "id"}, sort_keys=False).splitlines()
+    b = yaml.safe_dump(new, sort_keys=False).splitlines()
+    text = "\n".join(l for l in difflib.unified_diff(a, b, "before", "after", lineterm="", n=1)
+                     if not l.startswith(("---", "+++")))
+    if not text:
+        raise UpstreamError("homeassistant: that's the same as the current automation; nothing to change")
+    if len(text) > MAX_PREVIEW:
+        raise UpstreamError("homeassistant: that change is too big to review in Telegram; edit it in the "
+                            "Home Assistant editor")
+    return text
+
+
+def register_automations(server, ha: HomeAssistant, actions, ro, wr) -> None:
+    auto = Automations(ha)
+
+    @server.tool(annotations=ro)
+    async def ha_list_automations(query: str = "") -> dict:
+        """Home Assistant automations: name, enabled, last triggered, and whether it can be edited from here
+        (only automations made in the UI can be)."""
+        return await auto.list(query)
+
+    @server.tool(annotations=ro)
+    async def ha_get_automation(entity_id: str) -> dict:
+        """Full config of one UI-made automation (triggers, conditions, actions), e.g. automation.porch_lights."""
+        return await auto.get(entity_id)
+
+    @server.tool(annotations=wr)
+    async def ha_save_automation(config: dict, entity_id: str = "") -> dict:
+        """Create a Home Assistant automation, or replace an existing UI-made one (pass its entity_id; read it
+        first with ha_get_automation and send the whole edited config). config uses HA's automation format:
+        {"alias": "...", "description": "...", "mode": "single",
+         "triggers": [{"trigger": "state", "entity_id": "binary_sensor.front_door", "to": "on"}],
+         "conditions": [{"condition": "sun", "after": "sunset"}],
+         "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.porch"}}]}.
+        Check entity ids with ha_search_entities first. Only device-control and notify services are allowed.
+        Always needs the user's tap; the full YAML is shown to them."""
+        cfg = check_automation(config)
+        if entity_id:
+            aid = await auto._id_for(entity_id)
+            old = await auto.config(aid, entity_id)
+            body = _diff(old, cfg)
+            verb = "Change automation"
+        else:
+            import time
+            aid, verb, body = str(int(time.time() * 1000)), "Create automation", _preview(cfg)
+        flag = _security_flag(cfg)
+        return await actions.propose("ha.automation_save", {"id": aid, "config": cfg},
+                                     f"Home Assistant: {verb} \"{cfg['alias']}\"{flag}\n\n{body}")
+
+    @server.tool(annotations=wr)
+    async def ha_delete_automation(entity_id: str) -> dict:
+        """Delete a UI-made Home Assistant automation. To pause one instead, use ha_call_service
+        automation/turn_off. Always needs the user's tap."""
+        aid = await auto._id_for(entity_id)
+        name = (await ha.get_state(entity_id)).get("name") or entity_id
+        return await actions.propose("ha.automation_delete", {"id": aid, "name": name},
+                                     f"Home Assistant: delete automation \"{name}\"")
+
+
+def register_automation_actions(registry, ha: HomeAssistant) -> None:
+    from ..actions import ActionSpec
+    auto = Automations(ha)
+
+    async def save(p):
+        cfg = check_automation(p["config"])  # re-check at execution time
+        await auto._req("POST", p["id"], cfg)
+        return {"saved": cfg["alias"], "id": p["id"]}
+
+    async def delete(p):
+        await auto._req("DELETE", p["id"])
+        return {"deleted": p["name"]}
+
+    registry.add(ActionSpec("ha.automation_save", save, always_confirm=True))
+    registry.add(ActionSpec("ha.automation_delete", delete, always_confirm=True))

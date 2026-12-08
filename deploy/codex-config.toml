@@ -31,3 +31,7 @@ command = "/opt/homelab-mcp/venv/bin/homelab-mcp"
 args = ["--config", "/etc/homelab-mcp/services.yaml", "--env-file", "/etc/homelab-mcp/.env"]
 startup_timeout_sec = 20
 tool_timeout_sec = 60
+# Let Codex call every homelab tool without its own prompt. With approval_policy="never" Codex would
+# otherwise reject change tools outright. Safe because the server itself never changes anything
+# without policy or a human tap in Telegram.
+default_tools_approval_mode = "approve"

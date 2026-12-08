@@ -14,6 +14,7 @@ import httpx
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
+from telegram.error import NetworkError, RetryAfter, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from homelab_mcp.actions import ActionRegistry, ActionStore, execute_approved
@@ -54,6 +55,29 @@ class SessionStore:
         tmp.replace(self.path)
 
 
+async def send_retry(fn, *args, attempts: int = 3, **kwargs):
+    """Telegram is ~1 s away from Hawaii and occasionally times out: retry sends a couple of times."""
+    for i in range(attempts):
+        try:
+            return await fn(*args, **kwargs)
+        except RetryAfter as e:
+            await asyncio.sleep(float(getattr(e, "retry_after", 2)) + 0.5)
+        except (TimedOut, NetworkError) as e:
+            if i == attempts - 1:
+                raise
+            log.warning("telegram send failed (%s), retrying", type(e).__name__)
+            await asyncio.sleep(2 * (i + 1))
+    return None
+
+
+async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    err = ctx.error
+    if isinstance(err, (TimedOut, NetworkError)):
+        log.warning("telegram network error: %s", type(err).__name__)
+    else:
+        log.error("unhandled error: %s", type(err).__name__, exc_info=err)
+
+
 def _fmt_result(result) -> str:
     text = json.dumps(result, default=str) if not isinstance(result, str) else result
     return text if len(text) <= 600 else text[:600] + "…"
@@ -78,8 +102,8 @@ class Bot:
             mins = max(1, round((a["expires"] - time.time()) / 60))
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve", callback_data=f"a:{a['id']}"),
                                         InlineKeyboardButton("❌ Cancel", callback_data=f"c:{a['id']}")]])
-            await msg.reply_text(f"Approve this change?\n\n{a['summary']}\n\n(expires in {mins} min)",
-                                 reply_markup=kb)
+            await send_retry(msg.reply_text, f"Approve this change?\n\n{a['summary']}\n\n(expires in {mins} min)",
+                             reply_markup=kb)
 
     async def on_button(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
@@ -171,14 +195,13 @@ class Bot:
             if result.session_id:
                 self.sessions.set(chat_id, result.session_id)
             if result.error and not result.text:
-                await msg.reply_text(f"Something went wrong: {result.error[:500]}")
+                await send_retry(msg.reply_text, f"Something went wrong: {result.error[:500]}")
                 return
             text, photos = extract_media(result.text, self.media_dir)
             for p in photos:
-                with p.open("rb") as f:
-                    await msg.reply_photo(f, caption=p.stem[:200])
+                await send_retry(msg.reply_photo, p.read_bytes(), caption=p.stem[:200])
             for part in chunk(text or ("(sent)" if photos else "(no reply)")):
-                await msg.reply_text(part)
+                await send_retry(msg.reply_text, part)
             await self.show_pending(msg, started)
 
 
@@ -219,7 +242,11 @@ def main(argv: list[str] | None = None) -> None:
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
               SessionStore(state_dir / "sessions.json"), store, registry)
 
-    app = Application.builder().token(token).concurrent_updates(True).build()
+    app = (Application.builder().token(token).concurrent_updates(True)
+           .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(30)
+           .get_updates_connect_timeout(20).get_updates_read_timeout(40)
+           .build())
+    app.add_error_handler(on_error)
     app.add_handler(CommandHandler("whoami", bot.whoami))
     app.add_handler(CommandHandler(["start", "help"], bot.help))
     app.add_handler(CommandHandler("new", bot.new))

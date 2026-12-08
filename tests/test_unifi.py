@@ -67,10 +67,10 @@ async def test_unifi_health_uses_session(server):
 async def test_unifi_session_never_writes(server):
     """The session client is GET-only: the only POST allowed is the login itself."""
     login_routes()
-    respx.get(f"{UDM}/proxy/network/api/s/default/stat/alarm").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.post(f"{UDM}/proxy/network/v2/api/site/default/system-log/critical").mock(return_value=httpx.Response(200, json={"data": []}))
     await call(server, "unifi_alarms")
     methods = {(c.request.method, c.request.url.path) for c in respx.calls}
-    assert all(m == "GET" or p == "/api/auth/login" for m, p in methods)
+    assert all(m == "GET" or p == "/api/auth/login" or "/system-log/" in p for m, p in methods)
 
 
 def cameras():
@@ -118,20 +118,37 @@ async def test_protect_events(server):
 
 
 @respx.mock
-async def test_unifi_alarms_falls_back_to_v2(server):
-    login_routes()
-    respx.get(f"{UDM}/proxy/network/api/s/default/stat/alarm").mock(return_value=httpx.Response(404, text="api.err.NotFound"))
-    respx.get(f"{UDM}/proxy/network/api/s/default/list/alarm").mock(return_value=httpx.Response(404))
-    respx.get(f"{UDM}/proxy/network/v2/api/site/default/alarms").mock(return_value=httpx.Response(200, json=[
-        {"key": "EVT_AP_Lost_Contact", "message": "AP lost contact", "timestamp": 2, "device_name": "Lanai AP"}]))
-    out = payload(await call(server, "unifi_alarms"))
-    assert out["active"] == 1 and out["items"][0]["device"] == "Lanai AP"
+async def test_unifi_alarms_system_log_post(server):
+    respx.post(f"{UDM}/api/auth/login").mock(return_value=httpx.Response(
+        200, json={}, headers={"set-cookie": "TOKEN=tok123; path=/", "x-csrf-token": "csrf-abc"}))
+    q = respx.post(f"{UDM}/proxy/network/v2/api/site/default/system-log/critical").mock(return_value=httpx.Response(
+        200, json={"data": [{"timestamp": 1765170000000, "category": "INTERNET", "title": "WAN down",
+                             "message": "Internet 1 lost connection"}], "total_element_count": 1}))
+    out = payload(await call(server, "unifi_alarms", hours=12))
+    req = q.calls[0].request
+    assert req.headers["x-csrf-token"] == "csrf-abc" and b'"pageSize":25' in req.content
+    assert out["source"] == "system-log" and out["items"][0]["title"] == "WAN down"
 
 
 @respx.mock
-async def test_unifi_alarms_all_missing(server):
+async def test_unifi_alarms_degrades_when_nothing_exists(server):
     login_routes()
-    for path in ("api/s/default/stat/alarm", "api/s/default/list/alarm", "v2/api/site/default/alarms"):
-        respx.get(f"{UDM}/proxy/network/{path}").mock(return_value=httpx.Response(404))
+    respx.post(f"{UDM}/proxy/network/v2/api/site/default/system-log/critical").mock(return_value=httpx.Response(405))
+    respx.get(f"{UDM}/proxy/network/api/s/default/stat/alarm").mock(return_value=httpx.Response(404))
+    respx.get(f"{UDM}/proxy/network/api/s/default/list/alarm").mock(return_value=httpx.Response(400, text="InvalidObject"))
     out = payload(await call(server, "unifi_alarms"))
-    assert out["active"] is None and "doesn't expose" in out["note"]
+    assert out["count"] is None and "doesn't expose" in out["note"]
+
+
+async def test_session_post_refuses_non_query_paths():
+    from homelab_mcp.config import UnifiConsole
+    from homelab_mcp.services.unifi_common import Console, session_query
+    from homelab_mcp.upstream import UpstreamError
+    c = Console(UnifiConsole(UDM, "k", username="u", password="p"), "unifi", 5)
+    for path in ("/proxy/network/api/s/default/cmd/stamgr", "/proxy/network/v2/api/site/default/firewall-policies"):
+        try:
+            await session_query(c, path, {})
+        except UpstreamError as e:
+            assert "refusing" in str(e)
+        else:
+            raise AssertionError("should refuse")

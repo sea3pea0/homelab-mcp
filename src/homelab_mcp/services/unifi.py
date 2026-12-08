@@ -1,10 +1,12 @@
 """UniFi Network on the UDM. Strictly read-only."""
 from __future__ import annotations
 
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 from ..upstream import UpstreamError
-from .unifi_common import Console, paged
+from .unifi_common import Console, paged, session_query
 
 BASE = "/proxy/network/integration/v1"
 
@@ -82,33 +84,45 @@ class UnifiNetwork:
             out.append(item)
         return {"subsystems": out}
 
-    async def alarms(self, limit: int = 25) -> dict[str, Any]:
-        """Active alarms. The endpoint moved between Network versions, so try each in turn."""
+    async def alarms(self, limit: int = 25, hours: int = 24) -> dict[str, Any]:
+        """Recent critical events. Network 8+ keeps these in the System Log (searched with POST);
+        older versions have stat/alarm. Try the System Log first."""
         site = self.c.cfg.site
-        candidates = [
-            (f"/proxy/network/api/s/{site}/stat/alarm", {"archived": "false"}),
-            (f"/proxy/network/api/s/{site}/list/alarm", {"archived": "false"}),
-            (f"/proxy/network/v2/api/site/{site}/alarms", {}),
-        ]
-        data = None
-        for path, params in candidates:
+        hours = max(1, min(hours, 168))
+        now = int(time.time() * 1000)
+        body = {"timestampFrom": now - hours * 3600_000, "timestampTo": now,
+                "pageSize": max(1, min(limit, 100)), "pageNumber": 0}
+        try:
+            data = await session_query(self.c, f"/proxy/network/v2/api/site/{site}/system-log/critical", body)
+            rows = data.get("data", []) if isinstance(data, dict) else (data or [])
+            out = []
+            for r in rows[:limit]:
+                if not isinstance(r, dict):
+                    continue
+                ts = r.get("timestamp") or r.get("time")
+                out.append({
+                    "time": datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat() if isinstance(ts, (int, float)) else ts,
+                    "category": r.get("category"), "severity": r.get("severity"),
+                    "title": r.get("title") or r.get("key") or r.get("event"),
+                    "message": r.get("message") or r.get("msg") or r.get("description"),
+                })
+            total = data.get("total_element_count") if isinstance(data, dict) else None
+            return {"source": "system-log", "hours": hours, "count": total if total is not None else len(out), "items": out}
+        except UpstreamError as e:
+            if not any(code in str(e) for code in ("HTTP 404", "HTTP 405", "HTTP 400")):
+                raise
+        for path in (f"/proxy/network/api/s/{site}/stat/alarm", f"/proxy/network/api/s/{site}/list/alarm"):
             try:
-                data = await self.c.session(path, **params)
-                break
+                data = await self.c.session(path, archived="false")
             except UpstreamError as e:
-                if "HTTP 404" not in str(e):
-                    raise
-        if data is None:
-            return {"active": None, "items": [],
-                    "note": "this UniFi Network version doesn't expose alarms on any known endpoint"}
-        rows = data.get("data", data) if isinstance(data, dict) else data
-        rows = [a for a in (rows or []) if isinstance(a, dict) and not a.get("archived")]
-        rows.sort(key=lambda a: a.get("time") or a.get("timestamp") or 0, reverse=True)
-        out = [{"time": a.get("datetime") or a.get("timestamp"), "key": a.get("key") or a.get("type"),
-                "message": a.get("msg") or a.get("message"),
-                "device": a.get("ap_name") or a.get("sw_name") or a.get("gw_name") or a.get("device_name")}
-               for a in rows[:limit]]
-        return {"active": len(rows), "items": out}
+                if any(code in str(e) for code in ("HTTP 404", "HTTP 400")):
+                    continue
+                raise
+            rows = sorted([a for a in data.get("data", []) if isinstance(a, dict)],
+                          key=lambda a: a.get("time", 0), reverse=True)
+            return {"source": "alarms", "count": len(rows),
+                    "items": [{"time": a.get("datetime"), "title": a.get("key"), "message": a.get("msg")} for a in rows[:limit]]}
+        return {"count": None, "items": [], "note": "this UniFi Network version doesn't expose alarms on any known endpoint"}
 
 
 def register(server, net: UnifiNetwork, ro) -> None:
@@ -139,9 +153,9 @@ def register(server, net: UnifiNetwork, ro) -> None:
             return await net.health()
 
         @server.tool(annotations=ro)
-        async def unifi_alarms(limit: int = 25) -> dict:
-            """Active (unarchived) UniFi alarms, newest first."""
-            return await net.alarms(limit)
+        async def unifi_alarms(limit: int = 25, hours: int = 24) -> dict:
+            """Recent critical UniFi events (System Log: internet drops, devices offline, power, security), newest first."""
+            return await net.alarms(limit, hours)
 
 
 # ---------------------------------------------------------------- write actions

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ class Console:
         # Own client: these consoles use self-signed certs, so TLS settings differ from other services.
         self.client = httpx.AsyncClient(verify=cfg.verify_tls, timeout=timeout, follow_redirects=False)
         self._cookie: str | None = None
+        self._csrf: str | None = None
         self._lock = asyncio.Lock()
 
     @property
@@ -65,6 +68,15 @@ class Console:
         if resp.status_code != 200 or not token:
             raise UpstreamError(f"{self.service}: View Only admin login failed (HTTP {resp.status_code})")
         self._cookie = token
+        # UniFi OS wants a CSRF token on POSTs: from the login response header, else from the JWT payload.
+        self._csrf = resp.headers.get("x-csrf-token") or resp.headers.get("x-updated-csrf-token")
+        if not self._csrf:
+            try:
+                payload = token.split(".")[1]
+                payload += "=" * (-len(payload) % 4)
+                self._csrf = json.loads(base64.urlsafe_b64decode(payload)).get("csrfToken")
+            except (IndexError, ValueError):
+                self._csrf = None
 
     async def session(self, path: str, **params: Any) -> Any:
         """GET through the console's login session (read-only: this class never sends writes)."""
@@ -84,6 +96,34 @@ class Console:
                         await self._login()
                     continue
                 raise
+
+
+# The only session POSTs allowed: read-only *queries* (UniFi's system log is searched with POST).
+QUERY_POST_PREFIXES = ("/proxy/network/v2/api/site/",)
+QUERY_POST_MARKER = "/system-log/"
+
+
+async def session_query(console: Console, path: str, body: dict) -> Any:
+    """POST a read-only search through the login session. Refuses any path that isn't a log query."""
+    if not path.startswith(QUERY_POST_PREFIXES) or QUERY_POST_MARKER not in path:
+        raise UpstreamError(f"{console.service}: refusing session POST to non-query path")
+    async with console._lock:
+        if console._cookie is None:
+            await console._login()
+    for attempt in range(2):
+        headers = {"Cookie": f"TOKEN={console._cookie}", "Content-Type": "application/json"}
+        if console._csrf:
+            headers["X-CSRF-Token"] = console._csrf
+        try:
+            return await request_json(console.client, "POST", f"{console.cfg.url}{path}",
+                                      service=console.service, secrets=console._secrets + [console._csrf or ""],
+                                      headers=headers, json=body)
+        except UpstreamError as e:
+            if attempt == 0 and "authentication failed" in str(e):
+                async with console._lock:
+                    await console._login()
+                continue
+            raise
 
 
 async def paged(console: Console, path: str, limit: int, **params: Any) -> tuple[list[dict], int]:

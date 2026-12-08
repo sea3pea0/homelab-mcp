@@ -1,0 +1,28 @@
+# Copy to services.yaml. No secrets here: each service names the env var that holds its key.
+# Remove or set enabled: false for anything you don't want exposed.
+
+homeassistant:
+  url: http://192.168.1.3:8123
+  token_env: HA_TOKEN
+  # Entity domains the tools may read. Leave empty to allow all.
+  allowed_domains: []
+
+arr:
+  sonarr:   { kind: sonarr,   url: http://192.168.50.6:8989, api_key_env: SONARR_API_KEY }
+  sonarr4k: { kind: sonarr,   url: http://192.168.50.6:8990, api_key_env: SONARR4K_API_KEY }
+  radarr:   { kind: radarr,   url: http://192.168.50.6:7878, api_key_env: RADARR_API_KEY }
+  radarr4k: { kind: radarr,   url: http://192.168.50.6:7879, api_key_env: RADARR4K_API_KEY }
+  lidarr:   { kind: lidarr,   url: http://192.168.50.6:8686, api_key_env: LIDARR_API_KEY }
+  prowlarr: { kind: prowlarr, url: http://192.168.50.6:9696, api_key_env: PROWLARR_API_KEY }
+
+qbittorrent:
+  url: http://192.168.50.6:8080
+  username_env: QBIT_USERNAME
+  password_env: QBIT_PASSWORD
+
+overseerr:
+  url: http://192.168.50.6:5055
+  api_key_env: OVERSEERR_API_KEY
+
+# Seconds before any upstream HTTP call gives up.
+timeout: 15

@@ -1,0 +1,142 @@
+"""Load services.yaml (non-secret settings) and .env (secrets).
+
+Secrets are read from the environment by name and never logged or returned by tools.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ARR_KINDS = {"sonarr": "v3", "radarr": "v3", "lidarr": "v1", "prowlarr": "v1"}
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader: KEY=VALUE lines, # comments, optional quotes. Existing env wins."""
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def _secret(env_name: str | None, service: str) -> str:
+    if not env_name:
+        raise ConfigError(f"{service}: no env var name configured for its secret")
+    value = os.environ.get(env_name, "")
+    if not value:
+        raise ConfigError(f"{service}: env var {env_name} is empty or missing")
+    return value
+
+
+@dataclass
+class HAConfig:
+    url: str
+    token: str = field(repr=False)
+    allowed_domains: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ArrInstance:
+    name: str
+    kind: str
+    url: str
+    api_key: str = field(repr=False)
+
+    @property
+    def api_base(self) -> str:
+        return f"{self.url.rstrip('/')}/api/{ARR_KINDS[self.kind]}"
+
+
+@dataclass
+class QbitConfig:
+    url: str
+    username: str = field(repr=False)
+    password: str = field(repr=False)
+
+
+@dataclass
+class OverseerrConfig:
+    url: str
+    api_key: str = field(repr=False)
+
+
+@dataclass
+class Config:
+    timeout: float = 15.0
+    homeassistant: HAConfig | None = None
+    arr: dict[str, ArrInstance] = field(default_factory=dict)
+    qbittorrent: QbitConfig | None = None
+    overseerr: OverseerrConfig | None = None
+    problems: list[str] = field(default_factory=list)
+
+
+def _enabled(section: Any) -> bool:
+    return isinstance(section, dict) and section.get("enabled", True)
+
+
+def load_config(config_path: Path, env_path: Path | None = None) -> Config:
+    if env_path is not None:
+        load_dotenv(env_path)
+    if not config_path.is_file():
+        raise ConfigError(f"config file not found: {config_path}")
+    data = yaml.safe_load(config_path.read_text()) or {}
+    cfg = Config(timeout=float(data.get("timeout", 15)))
+
+    # A broken service is skipped (and reported by the health tool) instead of killing the server.
+    def attempt(name: str, fn):
+        try:
+            fn()
+        except ConfigError as e:
+            cfg.problems.append(str(e))
+
+    ha = data.get("homeassistant")
+    if _enabled(ha):
+        def _ha():
+            cfg.homeassistant = HAConfig(
+                url=ha["url"].rstrip("/"),
+                token=_secret(ha.get("token_env"), "homeassistant"),
+                allowed_domains=list(ha.get("allowed_domains") or []),
+            )
+        attempt("homeassistant", _ha)
+
+    for name, inst in (data.get("arr") or {}).items():
+        if not _enabled(inst):
+            continue
+        def _arr(name=name, inst=inst):
+            kind = inst.get("kind", "")
+            if kind not in ARR_KINDS:
+                raise ConfigError(f"arr.{name}: unknown kind {kind!r} (use one of {sorted(ARR_KINDS)})")
+            cfg.arr[name] = ArrInstance(name, kind, inst["url"].rstrip("/"),
+                                        _secret(inst.get("api_key_env"), f"arr.{name}"))
+        attempt(name, _arr)
+
+    qb = data.get("qbittorrent")
+    if _enabled(qb):
+        def _qb():
+            cfg.qbittorrent = QbitConfig(qb["url"].rstrip("/"),
+                                         _secret(qb.get("username_env"), "qbittorrent"),
+                                         _secret(qb.get("password_env"), "qbittorrent"))
+        attempt("qbittorrent", _qb)
+
+    ov = data.get("overseerr")
+    if _enabled(ov):
+        def _ov():
+            cfg.overseerr = OverseerrConfig(ov["url"].rstrip("/"),
+                                            _secret(ov.get("api_key_env"), "overseerr"))
+        attempt("overseerr", _ov)
+
+    return cfg

@@ -57,11 +57,12 @@ plex:
 proxmox:
   url: https://192.168.1.5:8006
   token_id_env: PROXMOX_TOKEN_ID          # e.g. homelab-mcp@pve!bot
-  token_secret_env: PROXMOX_TOKEN_SECRET  # role: PVEAuditor on /, plus VM.PowerMgmt on /vms
+  token_secret_env: PROXMOX_TOKEN_SECRET  # PVEAuditor on / AND on /vms, plus a VM.PowerMgmt role on /vms
+                                          # (an ACL on /vms without PVEAuditor hides every guest)
   verify_tls: false
 
 portainer:
-  url: https://192.168.50.6:9443          # check where Portainer is reachable from the LXC
+  url: https://port.cmart.tech            # any route to Portainer that is not behind Authentik
   api_key_env: PORTAINER_API_KEY
   verify_tls: false
 

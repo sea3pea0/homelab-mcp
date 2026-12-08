@@ -2,7 +2,8 @@
 
 An [MCP](https://modelcontextprotocol.io) server for the home network: Home Assistant, the *arr stack
 (Sonarr, Radarr, Lidarr, Prowlarr, 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network,
-UniFi Protect and Plex.
+UniFi Protect, Plex,
+Proxmox and Docker (via Portainer).
 
 Planned front end: **Telegram bot → Codex CLI (`codex exec`) → this server**. It also works from
 Claude Desktop / Claude Code or any MCP client.
@@ -50,6 +51,10 @@ action is logged (`homelab_recent_actions`).
 | `plex_status` / `plex_libraries` | Version, update available, library item counts |
 | `plex_now_playing` | Who's watching what, direct play vs transcode, bandwidth |
 | `plex_recently_added` / `plex_search` | New additions; do we have it, is it watched |
+| `proxmox_overview` / `proxmox_guests` | Host CPU/RAM/swap, guests and their resource use |
+| `proxmox_storage` / `proxmox_backups` | Storage use, ZFS health, vzdump failures, newest backup per guest |
+| `docker_containers` | Containers (via Portainer); `problems_only` for stopped/unhealthy |
+| `docker_logs` / `docker_stats` | Recent logs (secrets redacted), CPU/memory of one container |
 | `homelab_recent_actions` | Audit log of proposed/approved/done changes |
 
 ### Change tools (approval unless `auto`)
@@ -67,6 +72,8 @@ action is logged (`homelab_recent_actions`).
 | `arr_queue_remove` | Remove a stuck download from queue and client, optionally blocklist (always asks) |
 | `overseerr_approve` / `overseerr_decline` / `overseerr_request` | Manage requests |
 | `unifi_restart_device` / `unifi_power_cycle_port` | Restart a device, power-cycle a PoE port (always ask) |
+| `proxmox_power` | Start, clean shutdown or reboot a guest (shutdown/reboot always ask; no hard stop) |
+| `docker_container_action` | Start, restart or stop a container (stop always asks; no remove/redeploy) |
 | `plex_scan_library` / `plex_stop_stream` | Scan a library; stop a stream with a message (stop always asks) |
 
 \* Needs an optional **View Only local admin** on that console (the official API-key APIs don't expose

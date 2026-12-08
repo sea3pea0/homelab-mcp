@@ -83,6 +83,23 @@ class PlexConfig:
 
 
 @dataclass
+class ProxmoxConfig:
+    url: str
+    token_id: str = field(repr=False)        # user@realm!tokenname
+    token_secret: str = field(repr=False)
+    verify_tls: bool = False
+    node: str = ""                            # empty = every node in the cluster
+
+
+@dataclass
+class PortainerConfig:
+    url: str
+    api_key: str = field(repr=False)
+    verify_tls: bool = False
+    endpoint: str = ""                        # Portainer environment name; empty = all
+
+
+@dataclass
 class UnifiConsole:
     """A UniFi OS console (UDM for Network, UNVR for Protect)."""
     url: str
@@ -105,6 +122,8 @@ class Config:
     unifi: UnifiConsole | None = None
     protect: UnifiConsole | None = None
     plex: PlexConfig | None = None
+    proxmox: ProxmoxConfig | None = None
+    portainer: PortainerConfig | None = None
     actions_db: str = "/var/lib/homelab-mcp/actions.db"
     policy: ActionPolicy = field(default_factory=ActionPolicy)
     problems: list[str] = field(default_factory=list)
@@ -179,6 +198,21 @@ def load_config(config_path: Path, env_path: Path | None = None) -> Config:
                 tok = tok.split("=", 1)[1]
             cfg.plex = PlexConfig(px["url"].rstrip("/"), tok.split("&", 1)[0])
         attempt("plex", _px)
+
+    pm = data.get("proxmox")
+    if _enabled(pm):
+        def _pm():
+            cfg.proxmox = ProxmoxConfig(pm["url"].rstrip("/"), _secret(pm.get("token_id_env"), "proxmox"),
+                                        _secret(pm.get("token_secret_env"), "proxmox"),
+                                        bool(pm.get("verify_tls", False)), str(pm.get("node") or ""))
+        attempt("proxmox", _pm)
+
+    pt = data.get("portainer")
+    if _enabled(pt):
+        def _pt():
+            cfg.portainer = PortainerConfig(pt["url"].rstrip("/"), _secret(pt.get("api_key_env"), "portainer"),
+                                            bool(pt.get("verify_tls", False)), str(pt.get("endpoint") or ""))
+        attempt("portainer", _pt)
 
     for key in ("unifi", "protect"):
         sec = data.get(key)

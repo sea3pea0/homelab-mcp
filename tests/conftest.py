@@ -2,7 +2,7 @@ import httpx
 import pytest
 from mcp.client import Client
 
-from homelab_mcp.config import ArrInstance, Config, HAConfig, OverseerrConfig, PlexConfig, QbitConfig, UnifiConsole
+from homelab_mcp.config import ArrInstance, Config, HAConfig, OverseerrConfig, PlexConfig, PortainerConfig, ProxmoxConfig, QbitConfig, UnifiConsole
 from homelab_mcp.server import build_server
 
 HA = "http://ha.test:8123"
@@ -14,6 +14,8 @@ OV = "http://ov.test:5055"
 UDM = "https://udm.test"
 NVR = "https://nvr.test"
 PLEX = "http://plex.test:32400"
+PVE = "https://pve.test:8006"
+PTR = "https://ptr.test:9443"
 
 
 @pytest.fixture
@@ -31,6 +33,8 @@ def cfg(tmp_path):
         qbittorrent=QbitConfig(QB, "admin", "qb-pass"),
         overseerr=OverseerrConfig(OV, "ov-key"),
         plex=PlexConfig(PLEX, "plex-secret"),
+        proxmox=ProxmoxConfig(PVE, "bot@pve!mcp", "pve-secret", node="peapalace"),
+        portainer=PortainerConfig(PTR, "ptr-secret"),
     )
 
 

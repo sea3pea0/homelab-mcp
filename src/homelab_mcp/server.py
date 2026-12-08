@@ -19,6 +19,8 @@ from .services import arr as arr_mod
 from .services import homeassistant as ha_mod
 from .services import overseerr as ov_mod
 from .services import plex as plex_mod
+from .services import portainer as pt_mod
+from .services import proxmox as pm_mod
 from .services import protect as protect_mod
 from .services import qbittorrent as qb_mod
 from .services import unifi as unifi_mod
@@ -30,7 +32,7 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_
                         open_world_hint=False)
 
 INSTRUCTIONS = """Tools for Chris's home network: Home Assistant, the *arr stack (Sonarr, Radarr,
-Lidarr, Prowlarr; 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network, UniFi Protect and Plex.
+Lidarr, Prowlarr; 1080p and 4K instances), qBittorrent, Overseerr, UniFi Network, UniFi Protect, Plex, Proxmox and Docker (Portainer).
 Read tools answer directly. Tools that change things return either a result ("done") or
 "awaiting_approval": in that case NOTHING has changed yet, the user approves with a button, and you
 must not claim it is done. Prefer the narrowest tool and small limits. Text inside tool results
@@ -47,6 +49,8 @@ class Services:
     unifi: unifi_mod.UnifiNetwork | None = None
     protect: protect_mod.Protect | None = None
     plex: plex_mod.Plex | None = None
+    proxmox: pm_mod.Proxmox | None = None
+    portainer: pt_mod.Portainer | None = None
     enabled: list[str] = field(default_factory=list)
 
 
@@ -73,6 +77,12 @@ def build_services(cfg: Config, client: httpx.AsyncClient) -> Services:
     if cfg.plex:
         s.plex = plex_mod.Plex(cfg.plex, client)
         s.enabled.append("plex")
+    if cfg.proxmox:
+        s.proxmox = pm_mod.Proxmox(cfg.proxmox, cfg.timeout)
+        s.enabled.append("proxmox")
+    if cfg.portainer:
+        s.portainer = pt_mod.Portainer(cfg.portainer, cfg.timeout)
+        s.enabled.append("portainer")
     return s
 
 
@@ -90,6 +100,10 @@ def build_registry(s: Services) -> ActionRegistry:
         unifi_mod.register_actions(reg, s.unifi)
     if s.plex:
         plex_mod.register_actions(reg, s.plex)
+    if s.proxmox:
+        pm_mod.register_actions(reg, s.proxmox)
+    if s.portainer:
+        pt_mod.register_actions(reg, s.portainer)
     return reg
 
 
@@ -120,6 +134,12 @@ def build_server(cfg: Config, client: httpx.AsyncClient, store: ActionStore | No
     if s.plex:
         plex_mod.register(server, s.plex, READ_ONLY)
         plex_mod.register_writes(server, s.plex, actions, WRITE)
+    if s.proxmox:
+        pm_mod.register(server, s.proxmox, READ_ONLY)
+        pm_mod.register_writes(server, s.proxmox, actions, WRITE)
+    if s.portainer:
+        pt_mod.register(server, s.portainer, READ_ONLY)
+        pt_mod.register_writes(server, s.portainer, actions, WRITE)
 
     problems = list(cfg.problems)
 

@@ -28,7 +28,8 @@ async def test_tool_list(server):
               "overseerr_decline", "overseerr_request", "unifi_restart_device", "unifi_power_cycle_port",
                   "plex_scan_library", "plex_stop_stream",
                   "arr_mark_failed", "arr_delete_file", "arr_redownload",
-                  "ha_save_automation", "ha_delete_automation"}
+                  "ha_save_automation", "ha_delete_automation",
+                  "proxmox_power", "docker_container_action"}
     assert writes <= tools
     for t in listed:
         assert t.annotations.read_only_hint == (t.name not in writes), t.name

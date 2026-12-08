@@ -54,6 +54,17 @@ plex:
   url: http://192.168.50.6:32400      # check: Plex may use host networking or only SWAG
   token_env: PLEX_TOKEN
 
+proxmox:
+  url: https://192.168.1.5:8006
+  token_id_env: PROXMOX_TOKEN_ID          # e.g. homelab-mcp@pve!bot
+  token_secret_env: PROXMOX_TOKEN_SECRET  # role: PVEAuditor on /, plus VM.PowerMgmt on /vms
+  verify_tls: false
+
+portainer:
+  url: https://192.168.50.6:9443          # check where Portainer is reachable from the LXC
+  api_key_env: PORTAINER_API_KEY
+  verify_tls: false
+
 # Write actions. Every change is proposed by the agent and, unless listed under `auto`, only runs after
 # you tap Approve in Telegram. Locks, alarm, covers, valves, sirens, queue removals and UniFi restarts
 # always need the tap, whatever `auto` says.

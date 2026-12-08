@@ -205,6 +205,8 @@ class Bot:
             else:
                 text = addressed_text(text, ctx.bot.username, ctx.bot.id, msg.reply_to_message)
             if not text:
+                if update.effective_user and update.effective_user.id in self.allowed:
+                    log.info("not addressed in %s (add it to TELEGRAM_FREE_TOPICS to answer here)", conv_key(update))
                 return
             if update.effective_user is None or update.effective_user.id not in self.allowed:
                 log.info("ignored group message from non-allowed user")

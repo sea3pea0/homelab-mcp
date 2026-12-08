@@ -115,3 +115,23 @@ async def test_protect_events(server):
     url = str(ev.calls[0].request.url)
     assert "types=smartDetectZone" in url and "types=ring" in url
     assert out["items"][0]["camera"] == "Front Door" and out["items"][0]["detected"] == ["person"]
+
+
+@respx.mock
+async def test_unifi_alarms_falls_back_to_v2(server):
+    login_routes()
+    respx.get(f"{UDM}/proxy/network/api/s/default/stat/alarm").mock(return_value=httpx.Response(404, text="api.err.NotFound"))
+    respx.get(f"{UDM}/proxy/network/api/s/default/list/alarm").mock(return_value=httpx.Response(404))
+    respx.get(f"{UDM}/proxy/network/v2/api/site/default/alarms").mock(return_value=httpx.Response(200, json=[
+        {"key": "EVT_AP_Lost_Contact", "message": "AP lost contact", "timestamp": 2, "device_name": "Lanai AP"}]))
+    out = payload(await call(server, "unifi_alarms"))
+    assert out["active"] == 1 and out["items"][0]["device"] == "Lanai AP"
+
+
+@respx.mock
+async def test_unifi_alarms_all_missing(server):
+    login_routes()
+    for path in ("api/s/default/stat/alarm", "api/s/default/list/alarm", "v2/api/site/default/alarms"):
+        respx.get(f"{UDM}/proxy/network/{path}").mock(return_value=httpx.Response(404))
+    out = payload(await call(server, "unifi_alarms"))
+    assert out["active"] is None and "doesn't expose" in out["note"]

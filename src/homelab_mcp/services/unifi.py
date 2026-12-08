@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..upstream import UpstreamError
 from .unifi_common import Console, paged
 
 BASE = "/proxy/network/integration/v1"
@@ -82,10 +83,31 @@ class UnifiNetwork:
         return {"subsystems": out}
 
     async def alarms(self, limit: int = 25) -> dict[str, Any]:
-        data = await self.c.session(f"/proxy/network/api/s/{self.c.cfg.site}/stat/alarm", archived="false")
-        rows = sorted(data.get("data", []), key=lambda a: a.get("time", 0), reverse=True)
-        out = [{"time": a.get("datetime"), "key": a.get("key"), "message": a.get("msg"),
-                "device": a.get("ap_name") or a.get("sw_name") or a.get("gw_name")} for a in rows[:limit]]
+        """Active alarms. The endpoint moved between Network versions, so try each in turn."""
+        site = self.c.cfg.site
+        candidates = [
+            (f"/proxy/network/api/s/{site}/stat/alarm", {"archived": "false"}),
+            (f"/proxy/network/api/s/{site}/list/alarm", {"archived": "false"}),
+            (f"/proxy/network/v2/api/site/{site}/alarms", {}),
+        ]
+        data = None
+        for path, params in candidates:
+            try:
+                data = await self.c.session(path, **params)
+                break
+            except UpstreamError as e:
+                if "HTTP 404" not in str(e):
+                    raise
+        if data is None:
+            return {"active": None, "items": [],
+                    "note": "this UniFi Network version doesn't expose alarms on any known endpoint"}
+        rows = data.get("data", data) if isinstance(data, dict) else data
+        rows = [a for a in (rows or []) if isinstance(a, dict) and not a.get("archived")]
+        rows.sort(key=lambda a: a.get("time") or a.get("timestamp") or 0, reverse=True)
+        out = [{"time": a.get("datetime") or a.get("timestamp"), "key": a.get("key") or a.get("type"),
+                "message": a.get("msg") or a.get("message"),
+                "device": a.get("ap_name") or a.get("sw_name") or a.get("gw_name") or a.get("device_name")}
+               for a in rows[:limit]]
         return {"active": len(rows), "items": out}
 
 

@@ -17,6 +17,8 @@ if ! node --version 2>/dev/null | grep -qE '^v(2[2-9]|[3-9][0-9])\.'; then
   apt-get update -qq
   apt-get install -y -qq nodejs
 fi
+# NodeSource's npm installs globals under /usr; keep them in /usr/local so they don't clash with packages.
+npm config set prefix /usr/local --location=global
 echo "node $(node --version)"
 if [ "$(codex --version 2>/dev/null | awk '{print $NF}')" != "$CODEX_VERSION" ]; then
   npm install -g "@openai/codex@$CODEX_VERSION" >/dev/null

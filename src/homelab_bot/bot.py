@@ -423,11 +423,13 @@ def main(argv: list[str] | None = None) -> None:
         watcher = Watcher(bot, int(chat), int(topic) if topic and topic != "0" else None,
                           60 * float(os.environ.get("HEALTH_INTERVAL_MIN", "15")))
 
+    background: list[asyncio.Task] = []  # keep references so the tasks aren't garbage-collected
+
     async def post_init(application: Application) -> None:
         if services and services.ha and os.environ.get("HA_HEARTBEAT", "1") != "0":
-            application.create_task(heartbeat(services))
+            background.append(asyncio.get_running_loop().create_task(heartbeat(services)))
         if watcher:
-            application.create_task(watcher.run(application.bot))
+            background.append(asyncio.get_running_loop().create_task(watcher.run(application.bot)))
             log.info("health watcher on, every %.0f min", watcher.interval / 60)
 
     app = (Application.builder().token(token).concurrent_updates(True)

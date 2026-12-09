@@ -20,6 +20,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from homelab_mcp.actions import ActionRegistry, ActionStore, execute_approved
 from homelab_mcp.config import load_config, load_dotenv
+from homelab_mcp.health import check_all, format_status
 from homelab_mcp.server import build_registry, build_services
 
 from .agent import AgentConfig, run_agent
@@ -29,6 +30,8 @@ log = logging.getLogger("homelab_bot")
 
 HELP = ("Ask me about the house: lights and sensors, downloads, what's coming up in Sonarr/Radarr, "
         "UniFi devices and clients, cameras.\n\n"
+        "/status  check every service directly (works even if the AI is down)\n"
+        "/actions  recent changes and their results\n"
         "/new  start a fresh conversation\n/whoami  show your Telegram user ID")
 
 
@@ -84,6 +87,48 @@ def _fmt_result(result) -> str:
     return text if len(text) <= 600 else text[:600] + "…"
 
 
+class Watcher:
+    """Checks every service on a timer and posts to the alert chat only when something changes.
+    A service must fail twice in a row before it's reported, so one slow answer doesn't page anyone."""
+
+    def __init__(self, bot: "Bot", chat_id: int, topic: int | None, interval_s: float):
+        self.bot, self.chat_id, self.topic, self.interval = bot, chat_id, topic, interval_s
+        self.fails: dict[str, int] = {}
+        self.reported: set[str] = set()
+
+    def diff(self, h: dict) -> tuple[list[str], list[str]]:
+        down_now = {r["service"]: r.get("error", "") for r in h["results"] if not r["ok"]}
+        for name in list(self.fails):
+            if name not in down_now:
+                self.fails.pop(name)
+        for name in down_now:
+            self.fails[name] = self.fails.get(name, 0) + 1
+        newly = [f"{n}: {down_now[n]}" for n, c in self.fails.items() if c >= 2 and n not in self.reported]
+        self.reported |= {n for n, c in self.fails.items() if c >= 2}
+        back = sorted(n for n in self.reported if n not in down_now)
+        self.reported -= set(back)
+        return newly, back
+
+    async def run(self, tg_bot) -> None:
+        await asyncio.sleep(60)
+        while True:
+            try:
+                if self.bot.store:
+                    self.bot.store.expire_old()
+                newly, back = self.diff(await self.bot.health())
+                parts = []
+                if newly:
+                    parts.append("🔴 Not responding:\n" + "\n".join(newly))
+                if back:
+                    parts.append("🟢 Back: " + ", ".join(back))
+                if parts:
+                    await send_retry(tg_bot.send_message, self.chat_id, "\n\n".join(parts),
+                                     message_thread_id=self.topic or None)
+            except Exception:  # noqa: BLE001 - the watcher must never die
+                log.exception("health watcher round failed")
+            await asyncio.sleep(self.interval)
+
+
 def conv_key(update: Update) -> str:
     """One agent conversation per chat, and per topic in forum groups."""
     msg = update.effective_message
@@ -103,7 +148,11 @@ def addressed_text(text: str, bot_username: str, bot_id: int, reply_to) -> str |
 class Bot:
     def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore,
                  store: ActionStore | None = None, registry: ActionRegistry | None = None,
-                 allowed_chats: set[int] | None = None, free_topics: set[str] | None = None):
+                 allowed_chats: set[int] | None = None, free_topics: set[str] | None = None,
+                 services=None, problems: list[str] | None = None, llm_url: str | None = None):
+        self.services = services
+        self.problems = problems or []
+        self.llm_url = llm_url
         self.allowed = allowed
         self.allowed_chats = allowed_chats or set()
         # "chat:topic" keys where the bot answers without an @mention (its own topic).
@@ -174,6 +223,41 @@ class Bot:
     async def help(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if self.is_allowed(update):
             await update.effective_message.reply_text(HELP)
+
+    async def health(self) -> dict:
+        h = await check_all(self.services, self.problems) if self.services else {"ok": True, "down": [], "results": [], "config_problems": self.problems}
+        if self.llm_url:
+            t0 = time.monotonic()
+            try:
+                async with httpx.AsyncClient(timeout=8) as c:
+                    r = await c.get(self.llm_url)
+                ok, err = r.status_code < 500, f"HTTP {r.status_code}"
+            except httpx.HTTPError as e:
+                ok, err = False, type(e).__name__
+            h["results"].insert(0, {"service": "AI (codex-lb)", "ok": ok, "ms": round(1000 * (time.monotonic() - t0)),
+                                    **({} if ok else {"error": err})})
+            if not ok:
+                h["down"].insert(0, "AI (codex-lb)")
+                h["ok"] = False
+        return h
+
+    async def status(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_allowed(update):
+            return
+        msg = await send_retry(update.effective_message.reply_text, "⏳ Checking…")
+        text = format_status(await self.health())
+        await msg.edit_text(text[:4000])
+
+    async def actions_cmd(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_allowed(update) or not self.store:
+            return
+        icons = {"done": "✅", "auto_done": "✅", "failed": "⚠️", "auto_failed": "⚠️", "cancelled": "❌",
+                 "expired": "⌛", "pending": "⏳", "approved": "⏳"}
+        self.store.expire_old()
+        rows = self.store.recent(10)
+        lines = [f"{icons.get(r['status'], '•')} {time.strftime('%b %d %H:%M', time.localtime(r['created']))} "
+                 f"{r['summary'].splitlines()[0][:120]}" for r in rows]
+        await update.effective_message.reply_text("\n".join(lines) or "No changes yet.")
 
     async def new(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if self.is_allowed(update):
@@ -290,25 +374,45 @@ def main(argv: list[str] | None = None) -> None:
     state_dir = Path(os.environ.get("BOT_STATE_DIR", "/var/lib/homelab-mcp"))
     state_dir.mkdir(parents=True, exist_ok=True)
     # The bot executes approved actions itself, with the same service config the MCP server uses.
-    store = registry = None
+    store = registry = services = None
+    problems: list[str] = []
     mcp_cfg = Path(os.environ.get("HOMELAB_MCP_CONFIG", "/etc/homelab-mcp/services.yaml"))
     if mcp_cfg.is_file():
         cfg = load_config(mcp_cfg, Path(os.environ.get("HOMELAB_MCP_ENV", "/etc/homelab-mcp/.env")))
         store = ActionStore(cfg.actions_db)
-        registry = build_registry(build_services(cfg, httpx.AsyncClient(timeout=cfg.timeout)))
+        services = build_services(cfg, httpx.AsyncClient(timeout=cfg.timeout))
+        registry = build_registry(services)
+        problems = cfg.problems
     else:
         log.warning("no %s: approval buttons disabled", mcp_cfg)
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
-              SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats, free_topics)
+              SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats, free_topics,
+              services, problems, os.environ.get("AGENT_HEALTH_URL") or None)
+
+    # Where the watcher posts: ALERT_CHAT="chat_id:topic", else the first free topic. Empty = no watcher.
+    alert = os.environ.get("ALERT_CHAT") or next(iter(sorted(free_topics)), "")
+    watcher = None
+    if alert and os.environ.get("HEALTH_INTERVAL_MIN", "15") != "0":
+        chat, _, topic = alert.partition(":")
+        watcher = Watcher(bot, int(chat), int(topic) if topic and topic != "0" else None,
+                          60 * float(os.environ.get("HEALTH_INTERVAL_MIN", "15")))
+
+    async def post_init(application: Application) -> None:
+        if watcher:
+            application.create_task(watcher.run(application.bot))
+            log.info("health watcher on, every %.0f min", watcher.interval / 60)
 
     app = (Application.builder().token(token).concurrent_updates(True)
            .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(30)
            .get_updates_connect_timeout(20).get_updates_read_timeout(40)
+           .post_init(post_init)
            .build())
     app.add_error_handler(on_error)
     app.add_handler(CommandHandler("whoami", bot.whoami))
     app.add_handler(CommandHandler(["start", "help"], bot.help))
     app.add_handler(CommandHandler("new", bot.new))
+    app.add_handler(CommandHandler("status", bot.status))
+    app.add_handler(CommandHandler("actions", bot.actions_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.message))
     app.add_handler(CallbackQueryHandler(bot.on_button))
     log.info("starting (agent=%s, allowed users=%d)", agent.kind, len(allowed))

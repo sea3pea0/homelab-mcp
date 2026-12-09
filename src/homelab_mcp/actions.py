@@ -136,6 +136,12 @@ class ActionStore:
             db.execute("UPDATE actions SET status=?, result=? WHERE id=?",
                        (status, json.dumps(result, default=str)[:4000], aid))
 
+    def expire_old(self) -> int:
+        """Mark proposals nobody answered in time as expired, so they don't linger as 'pending'."""
+        with self._db() as db:
+            return db.execute("UPDATE actions SET status='expired' WHERE status='pending' AND expires<=?",
+                              (time.time(),)).rowcount
+
     def unshown_pending(self, since: float) -> list[dict]:
         """Pending proposals created since `since` that the bot hasn't shown buttons for yet; marks them shown."""
         with self._db() as db:

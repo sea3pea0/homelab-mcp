@@ -152,6 +152,12 @@ def build_server(cfg: Config, client: httpx.AsyncClient, store: ActionStore | No
                 "auto_approved_actions": cfg.policy.auto}
 
     @server.tool(annotations=READ_ONLY)
+    async def homelab_health() -> dict:
+        """Probe every connected service with one small request: which answer, how fast, and which fail."""
+        from .health import check_all
+        return await check_all(s, problems)
+
+    @server.tool(annotations=READ_ONLY)
     def homelab_recent_actions(limit: int = 15) -> dict:
         """Audit log of recent change requests: what was proposed, approved, cancelled, done or failed."""
         return {"actions": store.recent(max(1, min(limit, 50)))}

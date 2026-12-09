@@ -79,3 +79,20 @@ async def test_cancel_button(cfg, tmp_path):
         up = FakeUpdate(42, f"c:{aid}")
         await bot.on_button(up, None)
     assert store.get(aid)["status"] == "cancelled" and up.callback_query.edits[-1].startswith("❌ Cancelled")
+
+
+@respx.mock
+async def test_only_approvers_approve_but_anyone_allowed_cancels(cfg, tmp_path):
+    svc = respx.post(f"{HA}/api/services/light/turn_on").mock(return_value=httpx.Response(200, json=[]))
+    async with httpx.AsyncClient() as client:
+        store = ActionStore(cfg.actions_db)
+        bot = Bot({42, 7}, AgentConfig(), str(tmp_path), SessionStore(tmp_path / "s.json"), store,
+                  build_registry(build_services(cfg, client)), approvers={42})
+        aid = store.create("ha.light.turn_on", {"domain": "light", "service": "turn_on",
+                                                "entity_id": "light.kitchen", "data": {}}, "x", "pending", 600)
+        up = FakeUpdate(7, f"a:{aid}")
+        await bot.on_button(up, None)
+        assert not svc.called and store.get(aid)["status"] == "pending"
+        assert "approver" in up.callback_query.answers[0]
+        await bot.on_button(FakeUpdate(7, f"c:{aid}"), None)
+    assert store.get(aid)["status"] == "cancelled"

@@ -87,6 +87,25 @@ def _fmt_result(result) -> str:
     return text if len(text) <= 600 else text[:600] + "…"
 
 
+async def heartbeat(services, interval_s: float = 300) -> None:
+    """Writes sensor.homelab_bot_heartbeat in Home Assistant, so an HA automation can say if the bot dies."""
+    from datetime import datetime, timezone
+
+    from homelab_mcp.upstream import request_json
+    ha = services.ha
+    while True:
+        try:
+            await request_json(ha.client, "POST", f"{ha.cfg.url}/api/states/sensor.homelab_bot_heartbeat",
+                               service="homeassistant", secrets=[ha.cfg.token],
+                               headers={"Authorization": f"Bearer {ha.cfg.token}"},
+                               json={"state": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                     "attributes": {"friendly_name": "Homelab bot heartbeat",
+                                                    "device_class": "timestamp"}})
+        except Exception:  # noqa: BLE001
+            log.warning("heartbeat to Home Assistant failed")
+        await asyncio.sleep(interval_s)
+
+
 class Watcher:
     """Checks every service on a timer and posts to the alert chat only when something changes.
     A service must fail twice in a row before it's reported, so one slow answer doesn't page anyone."""
@@ -149,8 +168,11 @@ class Bot:
     def __init__(self, allowed: set[int], agent: AgentConfig, media_dir: str, state: SessionStore,
                  store: ActionStore | None = None, registry: ActionRegistry | None = None,
                  allowed_chats: set[int] | None = None, free_topics: set[str] | None = None,
-                 services=None, problems: list[str] | None = None, llm_url: str | None = None):
+                 services=None, problems: list[str] | None = None, llm_url: str | None = None,
+                 approvers: set[int] | None = None):
         self.services = services
+        # Who may press Approve. Defaults to everyone allowed; any allowed user may Cancel.
+        self.approvers = approvers or set(allowed)
         self.problems = problems or []
         self.llm_url = llm_url
         self.allowed = allowed
@@ -198,6 +220,9 @@ class Bot:
             return
         if kind != "a":
             await q.answer()
+            return
+        if update.effective_user.id not in self.approvers:
+            await q.answer("Only an approver can approve this.", show_alert=True)
             return
         if not self.store.claim(aid, "approved", who):
             await q.answer("Already decided or expired.", show_alert=True)
@@ -387,7 +412,8 @@ def main(argv: list[str] | None = None) -> None:
         log.warning("no %s: approval buttons disabled", mcp_cfg)
     bot = Bot(allowed, agent, os.environ.get("MEDIA_DIR", "/var/lib/homelab-mcp/snapshots"),
               SessionStore(state_dir / "sessions.json"), store, registry, allowed_chats, free_topics,
-              services, problems, os.environ.get("AGENT_HEALTH_URL") or None)
+              services, problems, os.environ.get("AGENT_HEALTH_URL") or None,
+              {int(x) for x in os.environ.get("TELEGRAM_APPROVER_IDS", "").replace(" ", "").split(",") if x})
 
     # Where the watcher posts: ALERT_CHAT="chat_id:topic", else the first free topic. Empty = no watcher.
     alert = os.environ.get("ALERT_CHAT") or next(iter(sorted(free_topics)), "")
@@ -398,6 +424,8 @@ def main(argv: list[str] | None = None) -> None:
                           60 * float(os.environ.get("HEALTH_INTERVAL_MIN", "15")))
 
     async def post_init(application: Application) -> None:
+        if services and services.ha and os.environ.get("HA_HEARTBEAT", "1") != "0":
+            application.create_task(heartbeat(services))
         if watcher:
             application.create_task(watcher.run(application.bot))
             log.info("health watcher on, every %.0f min", watcher.interval / 60)

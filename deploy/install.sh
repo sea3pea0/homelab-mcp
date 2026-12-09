@@ -4,10 +4,23 @@ set -euo pipefail
 REPO=${REPO:-https://github.com/sea3pea0/homelab-mcp}
 BASE=/opt/homelab-mcp
 
+CODEX_VERSION=${CODEX_VERSION:-0.174.0}   # pinned: Codex updates have changed tool-approval behaviour before
+
 apt-get update -qq
-apt-get install -y -qq python3-venv git curl ca-certificates nodejs npm sudo
+apt-get install -y -qq python3-venv git curl ca-certificates gnupg sudo
+# Node 22 LTS from NodeSource's signed repo (Debian's Node 20 is out of support). Skipped if already >= 22.
+if ! node --version 2>/dev/null | grep -qE '^v(2[2-9]|[3-9][0-9])\.'; then
+  install -d -m 755 /etc/apt/keyrings
+  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+    > /etc/apt/sources.list.d/nodesource.list
+  apt-get update -qq
+  apt-get install -y -qq nodejs
+fi
 echo "node $(node --version)"
-npm install -g @openai/codex >/dev/null
+if [ "$(codex --version 2>/dev/null | awk '{print $NF}')" != "$CODEX_VERSION" ]; then
+  npm install -g "@openai/codex@$CODEX_VERSION" >/dev/null
+fi
 echo "codex $(codex --version)"
 
 id homelab >/dev/null 2>&1 || useradd -r -m -d "$BASE" -s /usr/sbin/nologin homelab
@@ -32,6 +45,7 @@ install -o homelab -g homelab -m 700 "$D/read-key" "$BASE/.codex/read-key"
 [ -f /etc/homelab-mcp/bot.env ] || install -o homelab -g homelab -m 600 "$D/bot.env.example" /etc/homelab-mcp/bot.env
 grep -q '^# homelab-mcp:' /etc/hosts || cat "$D/hosts.txt" >> /etc/hosts
 install -m 644 "$D/homelab-bot.service" /etc/systemd/system/homelab-bot.service
+install -m 755 "$D/update.sh" /usr/local/sbin/homelab-update
 systemctl daemon-reload
 
 cat <<MSG

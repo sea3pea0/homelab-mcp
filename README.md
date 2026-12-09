@@ -158,3 +158,25 @@ Tests mock every upstream API and talk to the server through a real in-process M
 Add `src/homelab_mcp/services/<name>.py` with a class that does the HTTP calls and a
 `register(server, obj, ro)` function that declares the tools; add its config block in `config.py`
 and `services.example.yaml`; wire it in `server.py`; add tests.
+
+## Updating the LXC
+
+`homelab-update` (installed from `deploy/update.sh`) fetches from GitHub with a read-only deploy key
+(`/etc/homelab-mcp/deploy_key`), builds the release in its own venv under `/opt/homelab-mcp/releases/`,
+runs the test suite, and only then switches `current` and restarts the bot (waiting until no reply is in
+progress). If the bot isn't healthy afterwards it switches back by itself.
+
+    homelab-update              # deploy origin/main
+    homelab-update <ref>        # a branch, tag or commit
+    homelab-update --rollback   # previous release
+    homelab-update --status
+
+Tests also run on GitHub for every push (`.github/workflows/tests.yml`).
+
+## Telegram commands
+
+`/status` checks every service directly (no AI involved, so it works when codex-lb is down), `/actions`
+lists recent changes. A background watcher posts in the alert topic when a service stops answering twice
+in a row, and again when it's back. `TELEGRAM_APPROVER_IDS` limits who can press Approve. The bot writes
+`sensor.homelab_bot_heartbeat` to Home Assistant every 5 minutes, so an HA automation can tell you if the
+bot itself dies.

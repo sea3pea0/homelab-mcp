@@ -1,0 +1,15 @@
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # what Debian 13 on the LXC runs
+      - run: pip install -e ".[bot,dev]"
+      - run: python -m pytest -q
+      - run: bash -n deploy/install.sh deploy/update.sh

@@ -445,6 +445,11 @@ def main(argv: list[str] | None = None) -> None:
 
     background: list[asyncio.Task] = []  # keep references so the tasks aren't garbage-collected
 
+    async def post_shutdown(application: Application) -> None:
+        for t in background:
+            t.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+
     async def post_init(application: Application) -> None:
         if services and services.ha and os.environ.get("HA_HEARTBEAT", "1") != "0":
             background.append(asyncio.get_running_loop().create_task(
@@ -457,6 +462,7 @@ def main(argv: list[str] | None = None) -> None:
            .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(30)
            .get_updates_connect_timeout(20).get_updates_read_timeout(40)
            .post_init(post_init)
+           .post_shutdown(post_shutdown)
            .build())
     app.add_error_handler(on_error)
     app.add_handler(CommandHandler("whoami", bot.whoami))

@@ -177,6 +177,6 @@ Tests also run on GitHub for every push (`.github/workflows/tests.yml`).
 
 `/status` checks every service directly (no AI involved, so it works when codex-lb is down), `/actions`
 lists recent changes. A background watcher posts in the alert topic when a service stops answering twice
-in a row, and again when it's back. `TELEGRAM_APPROVER_IDS` limits who can press Approve. The bot writes
-`sensor.homelab_bot_heartbeat` to Home Assistant every 5 minutes, so an HA automation can tell you if the
-bot itself dies.
+in a row, and again when it's back. `TELEGRAM_APPROVER_IDS` limits who can press Approve. The bot sets the
+`input_datetime.homelab_bot_heartbeat` helper in Home Assistant every 5 minutes, so an HA automation can
+tell you if the bot itself dies. (A helper, not a posted state: posted states vanish when HA restarts.)

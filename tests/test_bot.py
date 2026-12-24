@@ -1,3 +1,7 @@
+import httpx
+import respx
+
+from conftest import HA
 import json
 import os
 import stat
@@ -115,3 +119,20 @@ def test_addressed_text_in_groups():
 def test_reasoning_effort_flag():
     cmd = codex_command(AgentConfig(reasoning_effort="low"), None)
     assert 'model_reasoning_effort="low"' in cmd
+
+
+@respx.mock
+async def test_heartbeat_sets_input_datetime_and_reports_missing_helper(cfg):
+    import json as _json
+
+    from homelab_bot.bot import beat_once
+    from homelab_mcp.server import build_services
+    route = respx.post(f"{HA}/api/services/input_datetime/set_datetime").mock(
+        side_effect=[httpx.Response(200, json=[{"entity_id": "input_datetime.homelab_bot_heartbeat", "state": "x"}]),
+                     httpx.Response(200, json=[])])
+    async with httpx.AsyncClient() as client:
+        ha = build_services(cfg, client).ha
+        assert await beat_once(ha, "input_datetime.homelab_bot_heartbeat") is None
+        body = _json.loads(route.calls[0].request.content)
+        assert body["entity_id"] == "input_datetime.homelab_bot_heartbeat" and isinstance(body["timestamp"], int)
+        assert "doesn't exist" in await beat_once(ha, "input_datetime.homelab_bot_heartbeat")

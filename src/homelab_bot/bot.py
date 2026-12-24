@@ -87,22 +87,42 @@ def _fmt_result(result) -> str:
     return text if len(text) <= 600 else text[:600] + "…"
 
 
-async def heartbeat(services, interval_s: float = 300) -> None:
-    """Writes sensor.homelab_bot_heartbeat in Home Assistant, so an HA automation can say if the bot dies."""
+async def beat_once(ha, entity: str) -> str | None:
+    """One heartbeat. Returns None when it landed, else a short reason."""
     from datetime import datetime, timezone
 
     from homelab_mcp.upstream import request_json
-    ha = services.ha
-    while True:
-        try:
-            await request_json(ha.client, "POST", f"{ha.cfg.url}/api/states/sensor.homelab_bot_heartbeat",
-                               service="homeassistant", secrets=[ha.cfg.token],
-                               headers={"Authorization": f"Bearer {ha.cfg.token}"},
+    auth = {"Authorization": f"Bearer {ha.cfg.token}"}
+    try:
+        if entity.startswith("input_datetime."):
+            # A real helper: it survives HA restarts, unlike a state posted to /api/states.
+            changed = await request_json(ha.client, "POST", f"{ha.cfg.url}/api/services/input_datetime/set_datetime",
+                                         service="homeassistant", secrets=[ha.cfg.token], headers=auth,
+                                         json={"entity_id": entity, "timestamp": int(time.time())})
+            if not changed:
+                return f"{entity} doesn't exist in Home Assistant (create it as a date-and-time helper)"
+        else:
+            await request_json(ha.client, "POST", f"{ha.cfg.url}/api/states/{entity}",
+                               service="homeassistant", secrets=[ha.cfg.token], headers=auth,
                                json={"state": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                      "attributes": {"friendly_name": "Homelab bot heartbeat",
                                                     "device_class": "timestamp"}})
-        except Exception:  # noqa: BLE001
-            log.warning("heartbeat to Home Assistant failed")
+    except Exception as e:  # noqa: BLE001
+        return str(e)[:200] or type(e).__name__
+    return None
+
+
+async def heartbeat(services, entity: str, interval_s: float = 300) -> None:
+    """Keeps a heartbeat entity fresh in Home Assistant, so an HA automation can say if the bot dies."""
+    last: str | None = None
+    while True:
+        err = await beat_once(services.ha, entity)
+        if err != last:  # log changes only, not every 5 minutes
+            if err:
+                log.warning("heartbeat to Home Assistant failing: %s", err)
+            elif last:
+                log.info("heartbeat to Home Assistant working again")
+            last = err
         await asyncio.sleep(interval_s)
 
 
@@ -427,7 +447,8 @@ def main(argv: list[str] | None = None) -> None:
 
     async def post_init(application: Application) -> None:
         if services and services.ha and os.environ.get("HA_HEARTBEAT", "1") != "0":
-            background.append(asyncio.get_running_loop().create_task(heartbeat(services)))
+            background.append(asyncio.get_running_loop().create_task(
+                heartbeat(services, os.environ.get("HA_HEARTBEAT_ENTITY", "input_datetime.homelab_bot_heartbeat"))))
         if watcher:
             background.append(asyncio.get_running_loop().create_task(watcher.run(application.bot)))
             log.info("health watcher on, every %.0f min", watcher.interval / 60)
